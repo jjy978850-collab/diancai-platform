@@ -26,6 +26,8 @@ body {
   color: var(--text);
   line-height: 1.5;
   -webkit-tap-highlight-color: transparent;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 /* ---- header ----------------------------------------------------------- */
@@ -90,13 +92,15 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; margin-right
 label.inline input { width: auto; margin: 0; min-height: auto; }
 
 /* ---- mode tabs (top) -------------------------------------------------- */
-.mode-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.mode-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
 .mode-tabs button {
   flex: 1;
+  min-width: 0;
   background: #fff;
   color: var(--text-sub);
   border: 1.5px solid #e5ded8;
   font-size: 14px;
+  padding: 8px 10px;
 }
 .mode-tabs button.active {
   background: var(--primary);
@@ -107,7 +111,8 @@ label.inline input { width: auto; margin: 0; min-height: auto; }
 .mode-hint { font-size: 12px; color: var(--text-sub); margin-bottom: 12px; }
 
 /* ---- menu / dish cards ------------------------------------------------ */
-.dish-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+.dish-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; }
+.dish-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .dish {
   position: relative;
   background: #fff;
@@ -118,6 +123,9 @@ label.inline input { width: auto; margin: 0; min-height: auto; }
   flex-direction: column;
   box-shadow: 0 2px 8px rgba(180, 120, 90, .08);
   transition: border-color .15s, box-shadow .15s, background .15s;
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 .dish-img {
   width: 100%;
@@ -154,12 +162,12 @@ label.inline input { width: auto; margin: 0; min-height: auto; }
 .dish-row .dish-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .dish-row .dish-actions { width: 100%; margin-top: auto; padding-top: 8px; }
 
-.dish-name { font-weight: 700; font-size: 15px; }
-.dish-meta { font-size: 12px; color: var(--text-sub); margin: 4px 0; line-height: 1.5; }
+.dish-name { font-weight: 700; font-size: 15px; min-width: 0; overflow-wrap: break-word; word-break: break-word; }
+.dish-meta { font-size: 12px; color: var(--text-sub); margin: 4px 0; line-height: 1.5; min-width: 0; overflow-wrap: break-word; word-break: break-word; }
 .dish-price { color: var(--primary); font-size: 22px; font-weight: 800; letter-spacing: .5px; margin: 2px 0; }
 .dish-stock { font-size: 12px; color: var(--text-sub); margin-bottom: 8px; }
 .dish-actions { display: flex; gap: 6px; margin-top: auto; }
-.dish-actions button { flex: 1; }
+.dish-actions button { flex: 1; min-width: 0; }
 
 /* selected / soldout / lowstock — clear visual states */
 .dish.selected {
@@ -543,9 +551,25 @@ label.inline input { width: auto; margin: 0; min-height: auto; }
 
 /* small screens: tighter cards, slightly smaller images */
 @media (max-width: 420px) {
-  .dish-img, .dish-img-placeholder { height: 110px; }
-  .dish-row .dish-img, .dish-row .dish-img-placeholder { width: 92px; height: 92px; }
-  .dish-price { font-size: 19px; }
-  .cart-total { font-size: 19px; }
-  #cart-checkout-btn { min-width: 120px; padding: 10px 18px; font-size: 15px; }
+  main { padding: 10px 8px 120px; }
+  section { padding: 12px 10px; }
+  .mode-tabs button { padding: 8px 4px; font-size: 12px; }
+  .dish { padding: 8px; }
+  .dish-img, .dish-img-placeholder { height: 96px; }
+  .dish-row { padding: 10px; gap: 8px; }
+  .dish-row .dish-img, .dish-row .dish-img-placeholder { width: 80px; height: 80px; }
+  .dish-name { font-size: 14px; }
+  .dish-price { font-size: 17px; }
+  .dish-actions { gap: 4px; }
+  .dish-actions button { padding: 6px 4px; min-height: 34px; font-size: 12px; }
+  #cart-bar { width: calc(100% - 16px); padding: 8px 8px 8px 12px; gap: 6px; }
+  .cart-info { gap: 6px; }
+  .cart-total { font-size: 17px; }
+  #cart-checkout-btn { min-width: 90px; padding: 8px 12px; font-size: 14px; }
+  .form-grid { grid-template-columns: 1fr; }
+  .manual-dishes { grid-template-columns: 1fr; }
+  .pay-row { flex-direction: column; gap: 10px; }
+  .pay-box img { max-width: 140px; margin: 0 auto; display: block; }
+  .admin-tabs { gap: 4px; }
+  .admin-tabs button { padding: 6px 8px; font-size: 12px; }
 }
