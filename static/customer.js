@@ -1,18 +1,20 @@
 /* Customer-facing logic. Vanilla JS, no dependencies.
 
-Second version: dual ordering modes.
-- Free mode: tick any number of single dishes, pick one cooking style and
-  any condiments -> one combined basket line.
+Third version: three ordering modes.
+- Free mode: tick any number of dishes, pick one cooking style and any
+  condiments -> one combined basket line.
 - Recipe mode: owner-preset recipe (fixed dishes + fixed cooking); only
   condiments are chosen.
-The basket freely mixes both kinds of lines and totals them live.
+- Combo mode: owner-preset combo (several dishes bundled at one price);
+  condiments are chosen, cooking stays fixed.
+The basket freely mixes all three kinds of lines and totals them live.
 */
 const state = {
-  catalog: { dishes: [], cookings: [], condiments: [], recipes: [] },
+  catalog: { dishes: [], cookings: [], condiments: [], recipes: [], combos: [] },
   basket: [],
   mode: 'free',
   comboSelection: new Set(), // dish ids selected in free mode
-  modal: null, // {type:'free'|'recipe', recipeId, cookingId, condIds, qty}
+  modal: null, // {type:'free'|'recipe'|'combo', recipeId/comboId, cookingId, condIds, qty}
 };
 
 function esc(s) {
@@ -44,6 +46,7 @@ async function loadCatalog() {
     state.comboSelection.clear();
     renderMenu();
     renderRecipeMenu();
+    renderComboMenu();
     renderComboBar();
   } catch (e) {
     document.getElementById('menu').innerHTML =
@@ -56,13 +59,17 @@ function switchMode(mode) {
   state.mode = mode;
   document.getElementById('mode-free-btn').classList.toggle('active', mode === 'free');
   document.getElementById('mode-recipe-btn').classList.toggle('active', mode === 'recipe');
+  document.getElementById('mode-combo-btn').classList.toggle('active', mode === 'combo');
   const hint = document.getElementById('mode-hint');
   document.getElementById('free-panel').classList.toggle('hidden', mode !== 'free');
   document.getElementById('recipe-panel').classList.toggle('hidden', mode !== 'recipe');
+  document.getElementById('combo-panel').classList.toggle('hidden', mode !== 'combo');
   if (mode === 'free') {
-    hint.textContent = '可勾选 1 个或多个单菜组合成一份，自选做法和调料。';
-  } else {
+    hint.textContent = '可勾选 1 个或多个菜品组合成一份，自选做法和调料。';
+  } else if (mode === 'recipe') {
     hint.textContent = '菜谱为固定搭配（含固定做法），只能再选调料。';
+  } else {
+    hint.textContent = '套餐为打包价（做法固定），可任意加选调料。';
   }
 }
 
@@ -82,11 +89,12 @@ function renderMenu() {
   el.innerHTML = state.catalog.dishes.map(d => {
     const soldOut = d.stock <= 0;
     const selected = state.comboSelection.has(d.id);
-    return '<div class="dish ' + (soldOut ? 'soldout' : '') + (selected ? ' selected' : '') + '">' +
+    const lowStock = !soldOut && d.stock <= 3;
+    return '<div class="dish ' + (soldOut ? 'soldout' : '') + (lowStock ? ' lowstock' : '') + (selected ? ' selected' : '') + '">' +
       dishImgHtml(d) +
       '<div class="dish-name">' + esc(d.name) + '</div>' +
       '<div class="dish-price">' + money(d.price) + '</div>' +
-      '<div class="dish-stock">' + (soldOut ? '售罄' : '库存 ' + d.stock) + '</div>' +
+      '<div class="dish-stock">' + (soldOut ? '已售罄' : (lowStock ? '库存告急 · 仅剩 ' + d.stock + ' 份' : '库存 ' + d.stock)) + '</div>' +
       '<div class="dish-actions">' +
         '<button class="small" ' + (soldOut ? 'disabled' : '') +
         ' onclick="toggleDish(' + d.id + ')">' + (selected ? '已选' : '选入组合') + '</button>' +
@@ -142,8 +150,9 @@ function renderRecipeMenu() {
       ? '<img class="dish-img" src="' + esc(r.image_path) + '" alt="' + esc(r.name) + '" loading="lazy">'
       : '<div class="dish-img-placeholder">暂无图片</div>';
     const contains = (r.items || []).map(it => it.dish_name + '×' + it.qty).join('、');
-    return '<div class="dish ' + (soldOut ? 'soldout' : '') + '">' +
+    return '<div class="dish dish-row ' + (soldOut ? 'soldout' : '') + '">' +
       img +
+      '<div class="dish-info">' +
       '<div class="dish-name"><span class="mode-badge recipe">菜谱</span>' + esc(r.name) + '</div>' +
       '<div class="dish-meta">含：' + esc(contains) + '；固定做法：' + esc(r.cooking_name || '无') + '</div>' +
       '<div class="dish-price">' + money(r.price) + '</div>' +
@@ -151,6 +160,35 @@ function renderRecipeMenu() {
       '<div class="dish-actions">' +
         '<button class="small" ' + (soldOut ? 'disabled' : '') +
         ' onclick="openRecipeModal(' + r.id + ')">选调料并加入</button>' +
+      '</div>' +
+      '</div>';
+  }).join('');
+}
+
+/* ---- combo mode menu -------------------------------------------------- */
+function renderComboMenu() {
+  const el = document.getElementById('combo-menu');
+  const combos = (state.catalog.combos || []).filter(c => c.is_active);
+  if (!combos.length) {
+    el.innerHTML = '<div class="empty">暂无套餐</div>';
+    return;
+  }
+  el.innerHTML = combos.map(c => {
+    const soldOut = (c.max_qty || 0) <= 0;
+    const img = c.image_path
+      ? '<img class="dish-img" src="' + esc(c.image_path) + '" alt="' + esc(c.name) + '" loading="lazy">'
+      : '<div class="dish-img-placeholder">暂无图片</div>';
+    const contains = (c.items || []).map(it => it.dish_name + '×' + it.qty).join('、');
+    return '<div class="dish dish-row ' + (soldOut ? 'soldout' : '') + '">' +
+      img +
+      '<div class="dish-info">' +
+      '<div class="dish-name"><span class="mode-badge combo">套餐</span>' + esc(c.name) + '</div>' +
+      '<div class="dish-meta">含：' + esc(contains) + '；固定做法：' + esc(c.cooking_name || '无') + '</div>' +
+      '<div class="dish-price">' + money(c.price) + '</div>' +
+      '<div class="dish-stock">' + (soldOut ? '库存不足' : '可做 ' + c.max_qty + ' 份') + '</div>' +
+      '<div class="dish-actions">' +
+        '<button class="small" ' + (soldOut ? 'disabled' : '') +
+        ' onclick="openComboModal(' + c.id + ')">选调料并加入</button>' +
       '</div>' +
       '</div>';
   }).join('');
@@ -182,6 +220,22 @@ function openRecipeModal(recipeId) {
     money(r.price) + '（调料另计）</div>' +
     '<div class="order-item-sub" style="margin-top:6px">含：' +
     esc((r.items || []).map(it => it.dish_name + '×' + it.qty).join('、')) + '</div>';
+  document.getElementById('modal-cooking-group').classList.add('hidden');
+  renderChips();
+  document.getElementById('modal-qty').value = '1';
+  document.getElementById('modal').classList.add('show');
+}
+
+function openComboModal(comboId) {
+  const c = (state.catalog.combos || []).find(x => x.id === comboId);
+  if (!c || (c.max_qty || 0) <= 0) return;
+  state.modal = { type: 'combo', comboId: comboId, condIds: [], qty: 1 };
+  document.getElementById('modal-title').textContent = c.name;
+  document.getElementById('modal-sub').innerHTML =
+    '<div class="fixed-box">固定做法：' + esc(c.cooking_name || '无') + '　' +
+    money(c.price) + '（调料另计）</div>' +
+    '<div class="order-item-sub" style="margin-top:6px">含：' +
+    esc((c.items || []).map(it => it.dish_name + '×' + it.qty).join('、')) + '</div>';
   document.getElementById('modal-cooking-group').classList.add('hidden');
   renderChips();
   document.getElementById('modal-qty').value = '1';
@@ -220,6 +274,10 @@ function renderModalPrice() {
     const r = state.catalog.recipes.find(x => x.id === m.recipeId);
     base = r ? r.price : 0;
     label = '菜谱价';
+  } else if (m.type === 'combo') {
+    const c = state.catalog.combos.find(x => x.id === m.comboId);
+    base = c ? c.price : 0;
+    label = '套餐价';
   } else {
     base = comboBasePrice();
     label = '菜品小计';
@@ -254,6 +312,9 @@ function lineUnitPrice(m) {
   if (m.type === 'recipe') {
     const r = state.catalog.recipes.find(x => x.id === m.recipeId);
     base = r ? r.price : 0;
+  } else if (m.type === 'combo') {
+    const c = state.catalog.combos.find(x => x.id === m.comboId);
+    base = c ? c.price : 0;
   } else {
     base = comboBasePrice();
     const ck = state.catalog.cookings.find(c => c.id === m.cookingId);
@@ -273,9 +334,13 @@ function basketDemandFor(dishId) {
   state.basket.forEach(b => {
     if (b.mode === 'free') {
       if ((b.dish_ids || []).includes(dishId)) need += b.qty;
-    } else {
+    } else if (b.mode === 'recipe') {
       const r = (state.catalog.recipes || []).find(x => x.id === b.recipe_id);
       const c = (r && r.items || []).find(it => it.dish_id === dishId);
+      if (c) need += c.qty * b.qty;
+    } else if (b.mode === 'combo') {
+      const cb = (state.catalog.combos || []).find(x => x.id === b.combo_id);
+      const c = (cb && cb.items || []).find(it => it.dish_id === dishId);
       if (c) need += c.qty * b.qty;
     }
   });
@@ -297,6 +362,20 @@ function checkStockBeforeAdd(m, qty, excludeKey) {
     }
     return true;
   }
+  if (m.type === 'combo') {
+    const c = state.catalog.combos.find(x => x.id === m.comboId);
+    if (!c) return false;
+    for (const ci of c.items) {
+      const dish = state.catalog.dishes.find(d => d.id === ci.dish_id);
+      if (!dish) continue;
+      const need = basketDemandFor(ci.dish_id) + ci.qty * qty;
+      if (need > dish.stock) {
+        toast('库存不足：' + dish.name + ' 仅剩 ' + dish.stock + ' 份');
+        return false;
+      }
+    }
+    return true;
+  }
   for (const d of selectedDishes()) {
     const needFromBasket = basketDemandFor(d.id); // modal line not yet in basket
     if (needFromBasket + qty > d.stock) {
@@ -310,6 +389,7 @@ function checkStockBeforeAdd(m, qty, excludeKey) {
 function lineKey(m, condIds) {
   const c = condIds.slice().sort((a, b) => a - b).join(',');
   if (m.type === 'recipe') return 'R|' + m.recipe_id + '|' + c;
+  if (m.type === 'combo') return 'C|' + m.comboId + '|' + c;
   const ids = selectedDishes().map(d => d.id).sort((a, b) => a - b).join(',');
   return 'F|' + ids + '|' + (m.cookingId || 0) + '|' + c;
 }
@@ -353,22 +433,22 @@ function confirmAdd() {
 function renderBasket() {
   const el = document.getElementById('basket');
   const countEl = document.getElementById('basket-count');
-  const totalEl = document.getElementById('basket-total');
-  const valueEl = document.getElementById('total-value');
-  const checkoutBtn = document.getElementById('checkout-btn');
   const total = state.basket.reduce((s, b) => s + b.unit_price * b.qty, 0);
-
   countEl.textContent = String(state.basket.reduce((s, b) => s + b.qty, 0));
+  syncCartBar();
   if (!state.basket.length) {
     el.innerHTML = '<div class="empty">还没选菜</div>';
-    totalEl.classList.add('hidden');
-    checkoutBtn.classList.add('hidden');
     return;
   }
   el.innerHTML = state.basket.map(b => {
-    const badge = b.mode === 'recipe'
-      ? '<span class="mode-badge recipe">菜谱</span>'
-      : '<span class="mode-badge free">自由组合</span>';
+    let badge;
+    if (b.mode === 'recipe') {
+      badge = '<span class="mode-badge recipe">菜谱</span>';
+    } else if (b.mode === 'combo') {
+      badge = '<span class="mode-badge combo">套餐</span>';
+    } else {
+      badge = '<span class="mode-badge free">自由组合</span>';
+    }
     const desc = (b.condiment_names && b.condiment_names.length ? '调料：' + b.condiment_names.join('、') : '无调料');
     return '<div class="basket-item">' +
       '<div class="info"><div>' + badge + esc(b.title) + '</div>' +
@@ -382,9 +462,32 @@ function renderBasket() {
       '<button class="ghost small" onclick="removeItem(\'' + b.key + '\')">删</button>' +
       '</div>';
   }).join('');
-  valueEl.textContent = money(total);
-  totalEl.classList.remove('hidden');
-  checkoutBtn.classList.remove('hidden');
+}
+
+/* Bottom fixed cart bar: count + total + checkout button. */
+function syncCartBar() {
+  const total = state.basket.reduce((s, b) => s + b.unit_price * b.qty, 0);
+  const count = state.basket.reduce((s, b) => s + b.qty, 0);
+  const badge = document.getElementById('cart-count-badge');
+  const btn = document.getElementById('cart-checkout-btn');
+  const label = document.getElementById('cart-btn-label');
+  document.getElementById('cart-total').textContent = money(total);
+  if (count > 0) {
+    badge.textContent = String(count);
+    badge.classList.remove('hidden');
+    btn.disabled = false;
+    label.textContent = '去结算 ' + money(total);
+  } else {
+    badge.classList.add('hidden');
+    btn.disabled = true;
+    label.textContent = '去结算';
+  }
+}
+
+function showCheckout() {
+  if (!state.basket.length) { toast('购物篮还是空的'); return; }
+  document.getElementById('checkout-section').classList.remove('hidden');
+  document.getElementById('checkout-section').scrollIntoView({ behavior: 'smooth' });
 }
 
 function changeQty(key, delta) {
@@ -404,7 +507,11 @@ function changeQty(key, delta) {
       }
     }
   } else {
-    const r = (state.catalog.recipes || []).find(x => x.id === b.recipe_id);
+    const list = b.mode === 'combo'
+      ? state.catalog.combos
+      : state.catalog.recipes;
+    const idField = b.mode === 'combo' ? 'combo_id' : 'recipe_id';
+    const r = (list || []).find(x => x.id === b[idField]);
     for (const c of (r && r.items) || []) {
       const dish = state.catalog.dishes.find(d => d.id === c.dish_id);
       if (!dish) continue;
@@ -423,11 +530,6 @@ function removeItem(key) {
   renderBasket();
 }
 
-/* ---- checkout --------------------------------------------------------- */
-function showCheckout() {
-  document.getElementById('checkout-section').classList.remove('hidden');
-  document.getElementById('checkout-section').scrollIntoView({ behavior: 'smooth' });
-}
 function hideCheckout() { document.getElementById('checkout-section').classList.add('hidden'); }
 
 async function submitOrder() {
@@ -439,6 +541,12 @@ async function submitOrder() {
     if (b.mode === 'recipe') {
       return {
         mode: 'recipe', recipe_id: b.recipe_id,
+        condiment_ids: b.condiment_ids, qty: b.qty,
+      };
+    }
+    if (b.mode === 'combo') {
+      return {
+        mode: 'combo', combo_id: b.combo_id,
         condiment_ids: b.condiment_ids, qty: b.qty,
       };
     }
@@ -481,17 +589,22 @@ function statusBadge(s) {
 }
 function renderOrderItems(items) {
   return (items || []).map(it => {
-    const badge = it.mode === 'recipe'
-      ? '<span class="mode-badge recipe">菜谱</span>'
-      : '<span class="mode-badge free">自由组合</span>';
-    const title = it.title || it.recipe_name || it.dish_name || '菜品';
+    let badge;
+    if (it.mode === 'recipe') {
+      badge = '<span class="mode-badge recipe">菜谱</span>';
+    } else if (it.mode === 'combo') {
+      badge = '<span class="mode-badge combo">套餐</span>';
+    } else {
+      badge = '<span class="mode-badge free">自由组合</span>';
+    }
+    const title = it.title || it.recipe_name || it.combo_name || it.dish_name || '菜品';
     let dishesText = '';
     if (it.dishes && it.dishes.length) {
       dishesText = it.dishes.map(d => d.name + '×' + (d.qty || 1)).join('、');
     }
     const cookingText = it.cooking_name
       ? it.cooking_name
-      : (it.mode === 'recipe' ? '无固定做法' : '不加做法');
+      : (it.mode === 'recipe' || it.mode === 'combo' ? '无固定做法' : '不加做法');
     const condNames = (it.condiments && it.condiments.length)
       ? it.condiments.map(c => c.name).join('、')
       : (it.condiment_names || []).join('、') || '无';

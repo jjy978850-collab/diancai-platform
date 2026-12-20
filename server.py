@@ -36,6 +36,8 @@ ROUTES = {
     ("POST", "/api/admin/delete"): api.admin_delete_item,
     ("POST", "/api/admin/recipe/save"): api.admin_save_recipe,
     ("POST", "/api/admin/recipe/delete"): api.admin_delete_recipe,
+    ("POST", "/api/admin/combo/save"): api.admin_save_combo,
+    ("POST", "/api/admin/combo/delete"): api.admin_delete_combo,
     ("GET", "/api/admin/orders"): api.admin_orders,
     ("POST", "/api/admin/status"): api.admin_set_status,
     ("POST", "/api/admin/add-order"): api.admin_add_order,
@@ -165,7 +167,7 @@ def main():
     ip = _local_ip()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print("=" * 48)
-    print("  扫码点菜服务已启动 v2 (Python 标准库, 零依赖)")
+    print("  扫码点菜服务已启动 v3 (Python 标准库, 零依赖)")
     print("  顾客端: http://127.0.0.1:%d/" % PORT)
     print("  顾客端(局域网): http://%s:%d/" % (ip, PORT))
     print("  后台端: http://%s:%d/admin" % (ip, PORT))

@@ -14,12 +14,13 @@
 
   <main>
     <section>
-      <h2>菜单</h2>
+      <h2>点单</h2>
       <div class="mode-tabs">
-        <button id="mode-free-btn" class="active" onclick="switchMode('free')">自由模式（单菜组合）</button>
-        <button id="mode-recipe-btn" onclick="switchMode('recipe')">菜谱模式（固定套餐）</button>
+        <button id="mode-free-btn" class="active" onclick="switchMode('free')">自由组合</button>
+        <button id="mode-recipe-btn" onclick="switchMode('recipe')">菜谱</button>
+        <button id="mode-combo-btn" onclick="switchMode('combo')">套餐</button>
       </div>
-      <div id="mode-hint" class="mode-hint">可勾选 1 个或多个单菜组合成一份，自选做法和调料。</div>
+      <div id="mode-hint" class="mode-hint">可勾选 1 个或多个菜品组合成一份，自选做法和调料。</div>
 
       <div id="free-panel">
         <div id="menu" class="dish-list"><div class="empty">加载中…</div></div>
@@ -35,13 +36,15 @@
       <div id="recipe-panel" class="hidden">
         <div id="recipe-menu" class="dish-list"><div class="empty">加载中…</div></div>
       </div>
+
+      <div id="combo-panel" class="hidden">
+        <div id="combo-menu" class="dish-list"><div class="empty">加载中…</div></div>
+      </div>
     </section>
 
-    <section>
+    <section id="basket-section">
       <h2>购物篮 <span id="basket-count" class="pill">0</span></h2>
       <div id="basket"><div class="empty">还没选菜</div></div>
-      <div id="basket-total" class="total-line hidden">合计 <span id="total-value">¥0.00</span></div>
-      <button id="checkout-btn" class="hidden" style="width:100%" onclick="showCheckout()">去下单</button>
     </section>
 
     <section id="checkout-section" class="hidden">
@@ -106,6 +109,19 @@
         <button onclick="confirmAdd()">加入购物篮</button>
       </div>
     </div>
+  </div>
+
+  <div id="cart-bar">
+    <div class="cart-info">
+      <span class="cart-count-badge hidden" id="cart-count-badge">0</span>
+      <div class="cart-price-wrap">
+        <span class="cart-label">合计</span>
+        <span id="cart-total" class="cart-total">¥0.00</span>
+      </div>
+    </div>
+    <button id="cart-checkout-btn" disabled onclick="showCheckout()">
+      <span id="cart-btn-label">去结算</span>
+    </button>
   </div>
 
   <div id="toast"></div>

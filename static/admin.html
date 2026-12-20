@@ -25,6 +25,7 @@
         <button data-tab="cookings" onclick="switchTab('cookings')">做法</button>
         <button data-tab="condiments" onclick="switchTab('condiments')">调料</button>
         <button data-tab="recipes" onclick="switchTab('recipes')">菜谱</button>
+        <button data-tab="combos" onclick="switchTab('combos')">套餐</button>
         <button data-tab="orders" onclick="switchTab('orders')">订单</button>
         <button data-tab="manual" onclick="switchTab('manual')">手动加单</button>
         <button class="ghost" onclick="logout()">退出</button>
@@ -75,6 +76,40 @@
         </div>
       </section>
 
+      <section id="tab-combos" class="hidden">
+        <h2>套餐管理</h2>
+        <div id="combos-list"><div class="empty">加载中…</div></div>
+        <h3 id="combo-form-title" style="margin-top:16px">新增套餐</h3>
+        <div class="form-grid">
+          <label class="field">套餐名称<input id="cf-combo-name" placeholder="如：招牌双人套餐"></label>
+          <label class="field">套餐价（元）<input id="cf-combo-price" type="number" step="0.01" min="0" placeholder="0.00"></label>
+          <label class="field">默认做法（可选）
+            <select id="cf-combo-cooking"></select>
+          </label>
+          <label class="field">状态
+            <div style="padding-top:10px"><label class="inline"><input id="cf-combo-active" type="checkbox" checked> 上架销售</label></div>
+          </label>
+          <div class="field full">
+            <div>包含的菜品及数量 <button type="button" class="ghost small" onclick="addComboItemRow()">+ 添加菜品</button></div>
+            <div id="cf-combo-items" style="margin-top:6px"></div>
+          </div>
+          <div class="field full">
+            <div>参考图（可选，png/jpg/webp，≤5MB）</div>
+            <div class="upload-box">
+              <div id="cf-combo-img-preview" class="upload-preview-placeholder">无图</div>
+              <div style="flex:1;min-width:180px">
+                <input id="cf-combo-img-file" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" onchange="uploadImageFromInput(this, 'combo')">
+                <button type="button" class="ghost small" onclick="clearFormImage('combo')">清除图片</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;margin-top:8px">
+          <button onclick="saveCombo()">保存套餐</button>
+          <button class="ghost" onclick="resetComboForm()">清空</button>
+        </div>
+      </section>
+
       <section id="tab-orders" class="hidden">
         <h2>订单列表 <button class="ghost small" onclick="refreshOrders(false)">刷新</button></h2>
         <p class="empty">每 4 秒自动刷新；有新订单会响铃并高亮。</p>
@@ -86,12 +121,13 @@
         <div class="form-grid">
           <label class="field full">点菜模式
             <select id="m-mode" onchange="toggleManualMode()">
-              <option value="free">自由组合（单菜任意组合）</option>
-              <option value="recipe">菜谱（固定组合 + 固定做法）</option>
+              <option value="free">自由组合（菜品任意组合）</option>
+              <option value="recipe">菜谱（固定菜品 + 固定做法）</option>
+              <option value="combo">套餐（多菜打包一个价）</option>
             </select>
           </label>
           <div id="m-free-fields" class="field full">
-            <div>选择单菜（可勾选多个组合）</div>
+            <div>选择菜品（可勾选多个组合）</div>
             <div id="m-dishes" class="manual-dishes"></div>
             <label class="field">做法（可不加）
               <select id="m-cooking"></select>
@@ -102,6 +138,12 @@
               <select id="m-recipe" onchange="updateManualRecipeInfo()"></select>
             </label>
             <div id="m-recipe-info" class="empty" style="padding:0 0 6px"></div>
+          </div>
+          <div id="m-combo-fields" class="field full hidden">
+            <label class="field">选择套餐（做法固定）
+              <select id="m-combo" onchange="updateManualComboInfo()"></select>
+            </label>
+            <div id="m-combo-info" class="empty" style="padding:0 0 6px"></div>
           </div>
           <label class="field full">调料（可多选，按住 Ctrl 多选）
             <select id="m-condiments" multiple size="4"></select>

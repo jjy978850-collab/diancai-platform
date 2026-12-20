@@ -88,6 +88,38 @@ def _recipes(conn):
     return recipes
 
 
+def _combos(conn):
+    """Return combo rows, each with its dishes, cooking name and max qty."""
+    combos = []
+    for c in conn.execute("SELECT * FROM combos ORDER BY id"):
+        c = dict(c)
+        c["items"] = [
+            dict(x)
+            for x in conn.execute(
+                """SELECT ci.dish_id, di.name AS dish_name, ci.qty
+                   FROM combo_items ci
+                   JOIN dishes di ON di.id = ci.dish_id
+                   WHERE ci.combo_id=? ORDER BY ci.id""",
+                (c["id"],),
+            )
+        ]
+        ck = conn.execute(
+            "SELECT name FROM cookings WHERE id=?", (c["cooking_id"],)
+        ).fetchone()
+        c["cooking_name"] = ck["name"] if (c["cooking_id"] and ck) else ""
+        max_qty = None
+        for x in c["items"]:
+            stock = conn.execute(
+                "SELECT stock FROM dishes WHERE id=?", (x["dish_id"],)
+            ).fetchone()
+            avail = (stock["stock"] // x["qty"]) if stock else 0
+            if max_qty is None or avail < max_qty:
+                max_qty = avail
+        c["max_qty"] = max_qty if max_qty is not None else 0
+        combos.append(c)
+    return combos
+
+
 def catalog(params, body):
     conn = db.connect()
     try:
@@ -96,6 +128,7 @@ def catalog(params, body):
             "cookings": [dict(r) for r in conn.execute("SELECT * FROM cookings ORDER BY id")],
             "condiments": [dict(r) for r in conn.execute("SELECT * FROM condiments ORDER BY id")],
             "recipes": _recipes(conn),
+            "combos": _combos(conn),
         }
     finally:
         conn.close()
@@ -112,7 +145,7 @@ def _parse_items(items):
         if not isinstance(it, dict):
             raise ApiError("商品项格式不正确")
         mode = it.get("mode")
-        if mode not in (None, "free", "recipe"):
+        if mode not in (None, "free", "recipe", "combo"):
             raise ApiError("商品项格式不正确")
         if mode is None:
             # Legacy shape: {dish_id, cooking_id, condiment_ids, qty}
@@ -133,6 +166,19 @@ def _parse_items(items):
                 {
                     "mode": "recipe",
                     "recipe_id": recipe_id,
+                    "condiment_ids": cond_ids,
+                    "qty": qty,
+                }
+            )
+        elif mode == "combo":
+            try:
+                combo_id = int(it["combo_id"])
+            except (KeyError, TypeError, ValueError):
+                raise ApiError("套餐项格式不正确")
+            parsed.append(
+                {
+                    "mode": "combo",
+                    "combo_id": combo_id,
                     "condiment_ids": cond_ids,
                     "qty": qty,
                 }
@@ -310,6 +356,7 @@ def admin_catalog(params, body):
             "cookings": [dict(r) for r in conn.execute("SELECT * FROM cookings ORDER BY id")],
             "condiments": [dict(r) for r in conn.execute("SELECT * FROM condiments ORDER BY id")],
             "recipes": _recipes(conn),
+            "combos": _combos(conn),
         }
     finally:
         conn.close()
@@ -395,8 +442,12 @@ def admin_delete_item(params, body):
                     "SELECT COUNT(*) AS c FROM recipe_items WHERE dish_id=?",
                     (item_id,),
                 ).fetchone()["c"]
+                or conn.execute(
+                    "SELECT COUNT(*) AS c FROM combo_items WHERE dish_id=?",
+                    (item_id,),
+                ).fetchone()["c"]
             ):
-                raise ApiError("该菜品仍被菜谱引用，请先更新或删除相关菜谱")
+                raise ApiError("该菜品仍被菜谱/套餐引用，请先更新或删除相关菜谱或套餐")
             if table == "dishes":
                 _remove_upload_file(row["image_path"])
             conn.execute("DELETE FROM %s WHERE id=?" % table, (item_id,))
@@ -511,6 +562,109 @@ def admin_delete_recipe(params, body):
     return _ok({"deleted": True})
 
 
+# ---------------------------------------------------------------- combos ---
+
+def admin_save_combo(params, body):
+    """Add or update a combo (套餐).
+
+    body: {name, price, cooking_id|null, is_active, image_path?, items:
+          [{dish_id, qty}], id?}
+    """
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise ApiError("套餐名称不能为空")
+    try:
+        price = float(body.get("price"))
+    except (TypeError, ValueError):
+        raise ApiError("套餐定价必须是数字")
+    cooking = body.get("cooking_id")
+    cooking_id = int(cooking) if cooking else None
+    is_active = 1 if body.get("is_active", True) else 0
+    items = body.get("items") or []
+    has_image_key = "image_path" in body
+    image_path = body.get("image_path") or None
+    cleaned = []
+    for it in items:
+        try:
+            cleaned.append(
+                {
+                    "dish_id": int(it["dish_id"]),
+                    "qty": max(1, int(it.get("qty") or 1)),
+                }
+            )
+        except (KeyError, TypeError, ValueError):
+            raise ApiError("套餐包含的菜品格式不正确")
+
+    conn = db.connect()
+    try:
+        with conn:
+            _require_admin(body)
+            for it in cleaned:
+                if (
+                    conn.execute("SELECT 1 FROM dishes WHERE id=?", (it["dish_id"],))
+                    .fetchone()
+                    is None
+                ):
+                    raise ApiError("套餐引用了不存在的菜品 #%d" % it["dish_id"])
+            if cooking_id and (
+                conn.execute("SELECT 1 FROM cookings WHERE id=?", (cooking_id,)).fetchone()
+                is None
+            ):
+                raise ApiError("套餐引用的做法不存在")
+            cid = body.get("id")
+            if cid is not None:
+                cid = int(cid)
+                old = conn.execute("SELECT * FROM combos WHERE id=?", (cid,)).fetchone()
+                if old is None:
+                    raise ApiError("套餐不存在")
+                if not has_image_key:
+                    image_path = old["image_path"]
+                elif image_path and image_path != old["image_path"]:
+                    _remove_upload_file(old["image_path"])
+                conn.execute(
+                    """UPDATE combos
+                       SET name=?, price=?, image_path=?, cooking_id=?, is_active=?
+                       WHERE id=?""",
+                    (name, price, image_path, cooking_id, is_active, cid),
+                )
+                conn.execute("DELETE FROM combo_items WHERE combo_id=?", (cid,))
+            else:
+                cur = conn.execute(
+                    """INSERT INTO combos
+                       (name, price, image_path, cooking_id, is_active, created_at)
+                       VALUES (?,?,?,?,?,?)""",
+                    (name, price, image_path, cooking_id, is_active, int(time.time())),
+                )
+                cid = cur.lastrowid
+            if cleaned:
+                conn.executemany(
+                    "INSERT INTO combo_items(combo_id, dish_id, qty) VALUES (?,?,?)",
+                    [(cid, it["dish_id"], it["qty"]) for it in cleaned],
+                )
+    finally:
+        conn.close()
+    return _ok({"saved": True, "id": cid})
+
+
+def admin_delete_combo(params, body):
+    try:
+        cid = int(body.get("id"))
+    except (TypeError, ValueError):
+        raise ApiError("缺少 id")
+    conn = db.connect()
+    try:
+        with conn:
+            _require_admin(body)
+            row = conn.execute("SELECT * FROM combos WHERE id=?", (cid,)).fetchone()
+            if row is None:
+                raise ApiError("套餐不存在")
+            _remove_upload_file(row["image_path"])
+            conn.execute("DELETE FROM combo_items WHERE combo_id=?", (cid,))
+            conn.execute("DELETE FROM combos WHERE id=?", (cid,))
+    finally:
+        conn.close()
+    return _ok({"deleted": True})
+
 # --------------------------------------------------------------- uploads ----
 
 def _sniff_image_ext(data):
@@ -538,14 +692,14 @@ def _remove_upload_file(rel_path):
 def admin_upload_image(params, body):
     """Store a reference image, return its static-relative path.
 
-    body: {table: dishes|recipes, data: base64 or data URL, filename: hint,
+    body: {table: dishes|recipes|combos, data: base64 or data URL, filename: hint,
            id: optional record to attach to}
     The image is written to static/uploads/ immediately; attaching to a
     record happens on save.
     """
     table = body.get("table")
-    if table not in ("dishes", "recipes"):
-        raise ApiError("图片仅支持菜品或菜谱")
+    if table not in ("dishes", "recipes", "combos"):
+        raise ApiError("图片仅支持菜品、菜谱或套餐")
     raw = str(body.get("data") or "")
     m = re.match(r"^data:[^,]*,(.*)$", raw, re.S)
     b64 = m.group(1) if m else raw

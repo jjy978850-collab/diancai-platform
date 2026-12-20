@@ -16,6 +16,8 @@ let editingId = null;
 let editingDishImage = null; // path string or null
 let editingRecipeId = null;
 let editingRecipeImage = null; // path string or null
+let editingComboId = null;
+let editingComboImage = null; // path string or null
 let lastMaxId = null;
 let pollTimer = null;
 let audioCtx = null;
@@ -64,7 +66,8 @@ function renderThumb(path, alt) {
 }
 
 function renderUploadPreview(target, path) {
-  const el = document.getElementById(target === 'recipe' ? 'rf-img-preview' : 'cf-img-preview');
+  const idMap = { recipe: 'rf-img-preview', combo: 'cf-combo-img-preview' };
+  const el = document.getElementById(target === 'dish' ? 'cf-img-preview' : idMap[target]);
   if (!el) return;
   if (path) {
     el.outerHTML = '<img id="' + el.id + '" class="upload-preview" src="' + esc(path) + '" alt="预览">';
@@ -77,6 +80,10 @@ function clearFormImage(target) {
   if (target === 'recipe') {
     editingRecipeImage = null;
     const inp = document.getElementById('rf-img-file');
+    if (inp) inp.value = '';
+  } else if (target === 'combo') {
+    editingComboImage = null;
+    const inp = document.getElementById('cf-combo-img-file');
     if (inp) inp.value = '';
   } else {
     editingDishImage = null;
@@ -107,9 +114,14 @@ function uploadImageFromInput(input, target) {
       const res = await adminFetch('/api/admin/upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: { table: target === 'recipe' ? 'recipes' : 'dishes', filename: file.name, data: reader.result },
+        body: {
+          table: { dish: 'dishes', recipe: 'recipes', combo: 'combos' }[target] || 'dishes',
+          filename: file.name,
+          data: reader.result,
+        },
       });
       if (target === 'recipe') editingRecipeImage = res.path;
+      else if (target === 'combo') editingComboImage = res.path;
       else editingDishImage = res.path;
       renderUploadPreview(target, res.path);
       toast('图片上传成功，点击保存生效');
@@ -161,6 +173,7 @@ function switchTab(tab) {
   });
   document.getElementById('tab-catalog').classList.toggle('hidden', !['dishes', 'cookings', 'condiments'].includes(tab));
   document.getElementById('tab-recipes').classList.toggle('hidden', tab !== 'recipes');
+  document.getElementById('tab-combos').classList.toggle('hidden', tab !== 'combos');
   document.getElementById('tab-orders').classList.toggle('hidden', tab !== 'orders');
   document.getElementById('tab-manual').classList.toggle('hidden', tab !== 'manual');
   if (['dishes', 'cookings', 'condiments'].includes(tab)) {
@@ -170,6 +183,8 @@ function switchTab(tab) {
     loadCatalogAdmin();
   } else if (tab === 'recipes') {
     loadRecipesAdmin(true);
+  } else if (tab === 'combos') {
+    loadCombosAdmin(true);
   } else if (tab === 'orders') {
     refreshOrders(false);
   } else if (tab === 'manual') {
@@ -464,6 +479,181 @@ async function deleteRecipe(id) {
   }
 }
 
+/* ---- combos CRUD ------------------------------------------------------ */
+async function loadCombosAdmin(resetForm) {
+  try {
+    const data = await adminFetch('/api/admin/catalog');
+    catalogCache = data;
+    fillComboCookingSelect();
+    renderCombosList(data.combos || []);
+    if (resetForm) resetComboForm();
+  } catch (e) {
+    document.getElementById('combos-list').innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+  }
+}
+
+function fillComboCookingSelect(selectedId) {
+  const sel = document.getElementById('cf-combo-cooking');
+  const current = selectedId !== undefined ? (selectedId || '') : sel.value;
+  sel.innerHTML = '<option value="">无固定做法</option>' +
+    (catalogCache.cookings || []).map(c =>
+      '<option value="' + c.id + '">' + esc(c.name) + '</option>'
+    ).join('');
+  sel.value = current ? String(current) : '';
+}
+
+function addComboItemRow(dishId, qty) {
+  if (!catalogCache.dishes || !catalogCache.dishes.length) {
+    toast('请先添加菜品');
+    return;
+  }
+  const container = document.getElementById('cf-combo-items');
+  const row = document.createElement('div');
+  row.className = 'recipe-item-row';
+  row.innerHTML =
+    '<select class="ci-dish">' + dishOptionsHtml(dishId || catalogCache.dishes[0].id) + '</select>' +
+    '<input class="ci-qty" type="number" min="1" value="' + (qty || 1) + '" placeholder="数量">' +
+    '<button type="button" class="ghost small" onclick="this.parentElement.remove()">删</button>';
+  container.appendChild(row);
+}
+
+function resetComboForm() {
+  editingComboId = null;
+  editingComboImage = null;
+  document.getElementById('cf-combo-name').value = '';
+  document.getElementById('cf-combo-price').value = '';
+  document.getElementById('cf-combo-active').checked = true;
+  fillComboCookingSelect('');
+  const itemsEl = document.getElementById('cf-combo-items');
+  itemsEl.innerHTML = '';
+  if (catalogCache.dishes && catalogCache.dishes.length) {
+    addComboItemRow(catalogCache.dishes[0].id, 1);
+  }
+  const fileEl = document.getElementById('cf-combo-img-file');
+  if (fileEl) fileEl.value = '';
+  renderUploadPreview('combo', null);
+  document.getElementById('combo-form-title').textContent = '新增套餐';
+}
+
+function renderCombosList(combos) {
+  const el = document.getElementById('combos-list');
+  if (!combos || !combos.length) {
+    el.innerHTML = '<div class="empty">暂无套餐</div>';
+    return;
+  }
+  el.innerHTML = combos.map(c => {
+    const statusTag = c.is_active
+      ? '<span class="mode-badge combo">上架中</span>'
+      : '<span class="mode-badge inactive">已下架</span>';
+    const itemsText = (c.items || []).map(it => it.dish_name + '×' + it.qty).join('、') || '未配置菜品';
+    const ckText = c.cooking_name ? c.cooking_name : '无固定做法';
+    return '<div class="row">' +
+      renderThumb(c.image_path, c.name) +
+      '<div class="grow">' +
+        '<div>' + statusTag + '<b>' + esc(c.name) + '</b> <span class="pill">' + money(c.price) + ' · 可做 ' + c.max_qty + ' 份</span></div>' +
+        '<div class="order-item-sub">含：' + esc(itemsText) + ' ｜ 默认做法：' + esc(ckText) + '</div>' +
+      '</div>' +
+      '<div class="actions">' +
+        '<button class="ghost small" onclick="toggleComboActive(' + c.id + ')">' + (c.is_active ? '下架' : '上架') + '</button>' +
+        '<button class="ghost small" onclick="editCombo(' + c.id + ')">改</button>' +
+        '<button class="ghost small" onclick="deleteCombo(' + c.id + ')">删</button>' +
+      '</div>' +
+      '</div>';
+  }).join('');
+}
+
+async function editCombo(id) {
+  const data = await adminFetch('/api/admin/catalog');
+  catalogCache = data;
+  const c = (data.combos || []).find(x => x.id === id);
+  if (!c) return;
+  editingComboId = c.id;
+  editingComboImage = c.image_path || null;
+  document.getElementById('cf-combo-name').value = c.name;
+  document.getElementById('cf-combo-price').value = c.price;
+  document.getElementById('cf-combo-active').checked = !!c.is_active;
+  fillComboCookingSelect(c.cooking_id || '');
+  const itemsEl = document.getElementById('cf-combo-items');
+  itemsEl.innerHTML = '';
+  (c.items || []).forEach(it => addComboItemRow(it.dish_id, it.qty));
+  if (!c.items || !c.items.length) addComboItemRow();
+  renderUploadPreview('combo', editingComboImage);
+  document.getElementById('combo-form-title').textContent = '修改套餐：' + c.name;
+}
+
+async function saveCombo() {
+  const name = document.getElementById('cf-combo-name').value.trim();
+  const price = parseFloat(document.getElementById('cf-combo-price').value);
+  const cookingVal = document.getElementById('cf-combo-cooking').value;
+  const isActive = document.getElementById('cf-combo-active').checked ? 1 : 0;
+  if (!name) { toast('请填写套餐名称'); return; }
+  if (isNaN(price) || price < 0) { toast('套餐定价必须是非负数字'); return; }
+
+  const itemRows = Array.from(document.querySelectorAll('#cf-combo-items .recipe-item-row'));
+  const items = itemRows.map(row => ({
+    dish_id: parseInt(row.querySelector('.ci-dish').value, 10),
+    qty: parseInt(row.querySelector('.ci-qty').value, 10),
+  })).filter(it => !isNaN(it.dish_id));
+  if (!items.length) { toast('请至少添加一个包含的菜品'); return; }
+  if (items.some(it => isNaN(it.qty) || it.qty < 1)) { toast('菜品数量必须大于 0'); return; }
+
+  const body = {
+    name: name,
+    price: price,
+    cooking_id: cookingVal ? parseInt(cookingVal, 10) : null,
+    is_active: isActive,
+    image_path: editingComboImage || '',
+    items: items,
+  };
+  if (editingComboId !== null) body.id = editingComboId;
+
+  try {
+    await adminFetch('/api/admin/combo/save', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body,
+    });
+    toast('套餐已保存');
+    await loadCombosAdmin(true);
+  } catch (e) {
+    toast('保存失败：' + e.message);
+  }
+}
+
+async function toggleComboActive(id) {
+  const c = (catalogCache.combos || []).find(x => x.id === id);
+  if (!c) return;
+  try {
+    await adminFetch('/api/admin/combo/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        id: c.id,
+        name: c.name,
+        price: c.price,
+        cooking_id: c.cooking_id || null,
+        is_active: c.is_active ? 0 : 1,
+        items: (c.items || []).map(it => ({ dish_id: it.dish_id, qty: it.qty })),
+      },
+    });
+    toast(c.is_active ? '已下架' : '已上架');
+    loadCombosAdmin(false);
+  } catch (e) {
+    toast('操作失败：' + e.message);
+  }
+}
+
+async function deleteCombo(id) {
+  if (!confirm('确定删除这个套餐？')) return;
+  try {
+    await adminFetch('/api/admin/combo/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: { id: id },
+    });
+    toast('已删除套餐');
+    loadCombosAdmin(true);
+  } catch (e) {
+    toast('删除失败：' + e.message);
+  }
+}
+
 /* ---- orders ----------------------------------------------------------- */
 function beep() {
   try {
@@ -483,11 +673,15 @@ function beep() {
 function statusBadge(s) { return '<span class="status-badge ' + esc(s) + '">' + esc(s) + '</span>'; }
 
 function renderOrderItemDetail(it) {
-  const isRecipe = it.mode === 'recipe';
-  const badge = isRecipe
-    ? '<span class="mode-badge recipe">菜谱</span>'
-    : '<span class="mode-badge free">自由组合</span>';
-  const title = it.title || it.recipe_name || it.dish_name || '菜品';
+  let badge;
+  if (it.mode === 'recipe') {
+    badge = '<span class="mode-badge recipe">菜谱</span>';
+  } else if (it.mode === 'combo') {
+    badge = '<span class="mode-badge combo">套餐</span>';
+  } else {
+    badge = '<span class="mode-badge free">自由组合</span>';
+  }
+  const title = it.title || it.recipe_name || it.combo_name || it.dish_name || '菜品';
   let dishesText = '';
   if (it.dishes && it.dishes.length) {
     dishesText = it.dishes.map(d => d.name + '×' + (d.qty || 1)).join('、');
@@ -498,7 +692,7 @@ function renderOrderItemDetail(it) {
     ? it.cooking_name
     : (it.cooking_id
         ? ((catalogCache.cookings.find(c => c.id === it.cooking_id) || {}).name || ('#' + it.cooking_id))
-        : (isRecipe ? '无固定做法' : '不加做法'));
+        : (it.mode === 'recipe' || it.mode === 'combo' ? '无固定做法' : '不加做法'));
   let condNames = [];
   if (it.condiments && it.condiments.length) {
     condNames = it.condiments.map(c => c.name);
@@ -571,7 +765,9 @@ function toggleManualMode() {
   const mode = document.getElementById('m-mode').value;
   document.getElementById('m-free-fields').classList.toggle('hidden', mode !== 'free');
   document.getElementById('m-recipe-fields').classList.toggle('hidden', mode !== 'recipe');
+  document.getElementById('m-combo-fields').classList.toggle('hidden', mode !== 'combo');
   if (mode === 'recipe') updateManualRecipeInfo();
+  if (mode === 'combo') updateManualComboInfo();
 }
 
 function updateManualRecipeInfo() {
@@ -581,6 +777,15 @@ function updateManualRecipeInfo() {
   if (!r) { info.textContent = ''; return; }
   const itemsText = (r.items || []).map(it => it.dish_name + '×' + it.qty).join('、');
   info.textContent = '含：' + itemsText + ' ｜ 固定做法：' + (r.cooking_name || '无固定做法') + ' ｜ 可做 ' + r.max_qty + ' 份';
+}
+
+function updateManualComboInfo() {
+  const sel = document.getElementById('m-combo');
+  const info = document.getElementById('m-combo-info');
+  const c = (catalogCache.combos || []).find(x => String(x.id) === sel.value);
+  if (!c) { info.textContent = ''; return; }
+  const itemsText = (c.items || []).map(it => it.dish_name + '×' + it.qty).join('、');
+  info.textContent = '含：' + itemsText + ' ｜ 固定做法：' + (c.cooking_name || '无固定做法') + ' ｜ 可做 ' + c.max_qty + ' 份';
 }
 
 function fillManualSelectsFromCache() {
@@ -593,6 +798,8 @@ function fillManualSelectsFromCache() {
       '<option value="' + c.id + '">' + esc(c.name) + ' +' + money(c.extra_price) + '</option>').join('');
   document.getElementById('m-recipe').innerHTML = (catalogCache.recipes || []).filter(r => r.is_active).map(r =>
     '<option value="' + r.id + '">' + esc(r.name) + ' ' + money(r.price) + (r.max_qty <= 0 ? '（售罄）' : '') + '</option>').join('');
+  document.getElementById('m-combo').innerHTML = (catalogCache.combos || []).filter(c => c.is_active).map(c =>
+    '<option value="' + c.id + '">' + esc(c.name) + ' ' + money(c.price) + (c.max_qty <= 0 ? '（售罄）' : '') + '</option>').join('');
   document.getElementById('m-condiments').innerHTML = (catalogCache.condiments || []).map(c =>
     '<option value="' + c.id + '">' + esc(c.name) + ' +' + money(c.extra_price) + '</option>').join('');
   updateManualRecipeInfo();
@@ -618,6 +825,10 @@ async function submitManual() {
     const rid = document.getElementById('m-recipe').value;
     if (!rid) { toast('请选择菜谱'); return; }
     item = { mode: 'recipe', recipe_id: parseInt(rid, 10), condiment_ids: condIds, qty: qty };
+  } else if (mode === 'combo') {
+    const cid = document.getElementById('m-combo').value;
+    if (!cid) { toast('请选择套餐'); return; }
+    item = { mode: 'combo', combo_id: parseInt(cid, 10), condiment_ids: condIds, qty: qty };
   } else {
     const dishIds = Array.from(document.querySelectorAll('#m-dishes input[type="checkbox"]:checked'))
       .map(el => parseInt(el.value, 10));

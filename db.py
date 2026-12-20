@@ -61,6 +61,22 @@ def init_db():
             price REAL NOT NULL,
             stock INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS combos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            price REAL NOT NULL,
+            image_path TEXT,
+            cooking_id INTEGER,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS combo_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            combo_id INTEGER NOT NULL,
+            dish_id INTEGER NOT NULL,
+            qty INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS idx_combo_items ON combo_items(combo_id);
         CREATE TABLE IF NOT EXISTS cookings (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
@@ -120,6 +136,8 @@ def init_db():
     # Seed sample recipes only while the table is empty (new or migrated DB).
     if conn.execute("SELECT COUNT(*) AS c FROM recipes").fetchone()["c"] == 0:
         seed_recipes(conn)
+    if conn.execute("SELECT COUNT(*) AS c FROM combos").fetchone()["c"] == 0:
+        seed_combos(conn)
     conn.commit()
     conn.close()
 
@@ -173,6 +191,33 @@ def seed_recipes(conn):
     conn.commit()
 
 
+def seed_combos(conn):
+    """Insert two sample combos built from the seeded dishes."""
+    now = int(time.time())
+    cur = conn.cursor()
+    cur.execute(
+        """INSERT INTO combos(name, price, image_path, cooking_id, is_active, created_at)
+           VALUES (?,?,?,?,?,?)""",
+        ("招牌双人套餐", 68.0, None, 1, 1, now),  # 炒
+    )
+    c1 = cur.lastrowid
+    cur.executemany(
+        "INSERT INTO combo_items(combo_id, dish_id, qty) VALUES (?,?,?)",
+        [(c1, 1, 1), (c1, 2, 1), (c1, 4, 1), (c1, 5, 2)],
+    )
+    cur.execute(
+        """INSERT INTO combos(name, price, image_path, cooking_id, is_active, created_at)
+           VALUES (?,?,?,?,?,?)""",
+        ("豪华三口套餐", 128.0, None, 2, 1, now),  # 蒸
+    )
+    c2 = cur.lastrowid
+    cur.executemany(
+        "INSERT INTO combo_items(combo_id, dish_id, qty) VALUES (?,?,?)",
+        [(c2, 1, 1), (c2, 3, 1), (c2, 2, 1), (c2, 5, 3)],
+    )
+    conn.commit()
+
+
 def make_order_no():
     return time.strftime("%y%m%d%H%M%S") + str(int(time.time() * 1000) % 100)
 
@@ -186,6 +231,7 @@ def normalize_item(it):
     (single ``dish_id``) and returns:
       free:   {mode, dish_ids, cooking_id, condiment_ids, qty}
       recipe: {mode, recipe_id, condiment_ids, qty}
+      combo:  {mode, combo_id, condiment_ids, qty}
     Raises ValueError on invalid input.
     """
     mode = it.get("mode")
@@ -211,6 +257,13 @@ def normalize_item(it):
             "condiment_ids": [int(c) for c in (it.get("condiment_ids") or [])],
             "qty": int(it.get("qty") or 1),
         }
+    if mode == "combo":
+        return {
+            "mode": "combo",
+            "combo_id": int(it["combo_id"]),
+            "condiment_ids": [int(c) for c in (it.get("condiment_ids") or [])],
+            "qty": int(it.get("qty") or 1),
+        }
     raise ValueError("未知的订单项类型")
 
 
@@ -224,6 +277,16 @@ def _recipe_content(conn, recipe_id):
     ).fetchall()
 
 
+def _combo_content(conn, combo_id):
+    """The dishes a combo contains: rows of (dish_id, qty, dish name, image)."""
+    return conn.execute(
+        """SELECT ci.dish_id, ci.qty, di.name AS dish_name, di.image_path AS dish_image
+           FROM combo_items ci JOIN dishes di ON di.id = ci.dish_id
+           WHERE ci.combo_id=?""",
+        (combo_id,),
+    ).fetchall()
+
+
 def item_demand(conn, item):
     """Return {dish_id: total_qty} stock demand for one line item (qty applied)."""
     it = normalize_item(item)
@@ -231,6 +294,11 @@ def item_demand(conn, item):
         rows = _recipe_content(conn, it["recipe_id"])
         if not rows:
             raise ValueError("菜谱不存在或尚未包含菜品")
+        return {r["dish_id"]: r["qty"] * it["qty"] for r in rows}
+    if it["mode"] == "combo":
+        rows = _combo_content(conn, it["combo_id"])
+        if not rows:
+            raise ValueError("套餐不存在或尚未包含菜品")
         return {r["dish_id"]: r["qty"] * it["qty"] for r in rows}
     return {d: it["qty"] for d in it["dish_ids"]}
 
@@ -242,6 +310,11 @@ def item_price(conn, item):
         row = conn.execute("SELECT * FROM recipes WHERE id=?", (it["recipe_id"],)).fetchone()
         if row is None:
             raise ValueError("菜谱不存在")
+        price = row["price"]
+    elif it["mode"] == "combo":
+        row = conn.execute("SELECT * FROM combos WHERE id=?", (it["combo_id"],)).fetchone()
+        if row is None:
+            raise ValueError("套餐不存在")
         price = row["price"]
     else:
         price = 0.0
@@ -297,6 +370,17 @@ def describe_item(conn, item):
         out["dishes"] = [
             {"name": r["dish_name"], "qty": r["qty"]}
             for r in _recipe_content(conn, it["recipe_id"])
+        ]
+        out["cooking_name"] = (
+            _cooking_name(conn, row["cooking_id"]) if row else ""
+        )
+    elif it["mode"] == "combo":
+        row = conn.execute("SELECT * FROM combos WHERE id=?", (it["combo_id"],)).fetchone()
+        out["combo_name"] = row["name"] if row else "已删除套餐"
+        out["title"] = out["combo_name"]
+        out["dishes"] = [
+            {"name": r["dish_name"], "qty": r["qty"]}
+            for r in _combo_content(conn, it["combo_id"])
         ]
         out["cooking_name"] = (
             _cooking_name(conn, row["cooking_id"]) if row else ""
