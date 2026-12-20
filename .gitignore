@@ -1,3 +1,5 @@
 diancai.db
 __pycache__/
 *.pyc
+static/uploads/
+static/uploads/

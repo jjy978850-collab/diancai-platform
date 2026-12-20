@@ -1,16 +1,25 @@
-/* Customer-facing logic. Vanilla JS, no dependencies. */
+/* Customer-facing logic. Vanilla JS, no dependencies.
+
+Second version: dual ordering modes.
+- Free mode: tick any number of single dishes, pick one cooking style and
+  any condiments -> one combined basket line.
+- Recipe mode: owner-preset recipe (fixed dishes + fixed cooking); only
+  condiments are chosen.
+The basket freely mixes both kinds of lines and totals them live.
+*/
 const state = {
-  catalog: { dishes: [], cookings: [], condiments: [] },
-  basket: [], // {dish_id, cooking_id, condiment_ids, qty, dish_name, unit_price, key}
-  modal: { dishId: null, cookingId: null, condIds: [], qty: 1 },
+  catalog: { dishes: [], cookings: [], condiments: [], recipes: [] },
+  basket: [],
+  mode: 'free',
+  comboSelection: new Set(), // dish ids selected in free mode
+  modal: null, // {type:'free'|'recipe', recipeId, cookingId, condIds, qty}
 };
 
 function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
+  const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => map[c]);
 }
-function money(n) { return '¥' + Number(n).toFixed(2); }
+function money(n) { return '¥' + Number(n || 0).toFixed(2); }
 
 let toastTimer;
 function toast(msg) {
@@ -32,13 +41,38 @@ async function api(path, opts = {}) {
 async function loadCatalog() {
   try {
     state.catalog = await api('/api/catalog');
+    state.comboSelection.clear();
     renderMenu();
+    renderRecipeMenu();
+    renderComboBar();
   } catch (e) {
     document.getElementById('menu').innerHTML =
       '<div class="empty">菜单加载失败：' + esc(e.message) + '</div>';
   }
 }
 
+/* ---- mode switcher ---------------------------------------------------- */
+function switchMode(mode) {
+  state.mode = mode;
+  document.getElementById('mode-free-btn').classList.toggle('active', mode === 'free');
+  document.getElementById('mode-recipe-btn').classList.toggle('active', mode === 'recipe');
+  const hint = document.getElementById('mode-hint');
+  document.getElementById('free-panel').classList.toggle('hidden', mode !== 'free');
+  document.getElementById('recipe-panel').classList.toggle('hidden', mode !== 'recipe');
+  if (mode === 'free') {
+    hint.textContent = '可勾选 1 个或多个单菜组合成一份，自选做法和调料。';
+  } else {
+    hint.textContent = '菜谱为固定搭配（含固定做法），只能再选调料。';
+  }
+}
+
+function dishImgHtml(d) {
+  return d.image_path
+    ? '<img class="dish-img" src="' + esc(d.image_path) + '" alt="' + esc(d.name) + '" loading="lazy">'
+    : '<div class="dish-img-placeholder">暂无图片</div>';
+}
+
+/* ---- free mode menu ---------------------------------------------------- */
 function renderMenu() {
   const el = document.getElementById('menu');
   if (!state.catalog.dishes.length) {
@@ -47,42 +81,161 @@ function renderMenu() {
   }
   el.innerHTML = state.catalog.dishes.map(d => {
     const soldOut = d.stock <= 0;
-    return '<div class="dish ' + (soldOut ? 'soldout' : '') + '">' +
-      '<div>' +
-        '<div class="dish-name">' + esc(d.name) + '</div>' +
-        '<div class="dish-price">' + money(d.price) + '</div>' +
-        '<div class="dish-stock">' + (soldOut ? '售罄' : '库存 ' + d.stock) + '</div>' +
+    const selected = state.comboSelection.has(d.id);
+    return '<div class="dish ' + (soldOut ? 'soldout' : '') + (selected ? ' selected' : '') + '">' +
+      dishImgHtml(d) +
+      '<div class="dish-name">' + esc(d.name) + '</div>' +
+      '<div class="dish-price">' + money(d.price) + '</div>' +
+      '<div class="dish-stock">' + (soldOut ? '售罄' : '库存 ' + d.stock) + '</div>' +
+      '<div class="dish-actions">' +
+        '<button class="small" ' + (soldOut ? 'disabled' : '') +
+        ' onclick="toggleDish(' + d.id + ')">' + (selected ? '已选' : '选入组合') + '</button>' +
       '</div>' +
-      '<button class="small" ' + (soldOut ? 'disabled' : '') +
-        ' onclick="openCustom(' + d.id + ')">选做法/调料</button>' +
       '</div>';
   }).join('');
 }
 
-/* ---- customization modal --------------------------------------------- */
-function openCustom(dishId) {
-  const dish = state.catalog.dishes.find(d => d.id === dishId);
-  if (!dish || dish.stock <= 0) return;
-  state.modal = { dishId: dishId, cookingId: null, condIds: [], qty: 1 };
-  document.getElementById('modal-title').textContent = dish.name;
+function toggleDish(id) {
+  const d = state.catalog.dishes.find(x => x.id === id);
+  if (!d || d.stock <= 0) return;
+  if (state.comboSelection.has(id)) state.comboSelection.delete(id);
+  else state.comboSelection.add(id);
+  renderMenu();
+  renderComboBar();
+}
+
+function clearComboSelection() {
+  state.comboSelection.clear();
+  renderMenu();
+  renderComboBar();
+}
+
+function selectedDishes() {
+  return state.catalog.dishes.filter(d => state.comboSelection.has(d.id));
+}
+
+function comboBasePrice() {
+  return selectedDishes().reduce((s, d) => s + d.price, 0);
+}
+
+function renderComboBar() {
+  const bar = document.getElementById('combo-bar');
+  const sel = selectedDishes();
+  if (!sel.length) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  document.getElementById('combo-summary').innerHTML =
+    '已选 ' + sel.length + ' 个菜：' + sel.map(d => esc(d.name)).join('、') +
+    '　小计 <b>' + money(comboBasePrice()) + '</b>';
+}
+
+/* ---- recipe mode menu -------------------------------------------------- */
+function renderRecipeMenu() {
+  const el = document.getElementById('recipe-menu');
+  const recipes = (state.catalog.recipes || []).filter(r => r.is_active);
+  if (!recipes.length) {
+    el.innerHTML = '<div class="empty">暂无菜谱</div>';
+    return;
+  }
+  el.innerHTML = recipes.map(r => {
+    const soldOut = (r.max_qty || 0) <= 0;
+    const img = r.image_path
+      ? '<img class="dish-img" src="' + esc(r.image_path) + '" alt="' + esc(r.name) + '" loading="lazy">'
+      : '<div class="dish-img-placeholder">暂无图片</div>';
+    const contains = (r.items || []).map(it => it.dish_name + '×' + it.qty).join('、');
+    return '<div class="dish ' + (soldOut ? 'soldout' : '') + '">' +
+      img +
+      '<div class="dish-name"><span class="mode-badge recipe">菜谱</span>' + esc(r.name) + '</div>' +
+      '<div class="dish-meta">含：' + esc(contains) + '；固定做法：' + esc(r.cooking_name || '无') + '</div>' +
+      '<div class="dish-price">' + money(r.price) + '</div>' +
+      '<div class="dish-stock">' + (soldOut ? '库存不足' : '可做 ' + r.max_qty + ' 份') + '</div>' +
+      '<div class="dish-actions">' +
+        '<button class="small" ' + (soldOut ? 'disabled' : '') +
+        ' onclick="openRecipeModal(' + r.id + ')">选调料并加入</button>' +
+      '</div>' +
+      '</div>';
+  }).join('');
+}
+
+/* ---- customization modal ------------------------------------------------- */
+function openFreeComboModal() {
+  if (!selectedDishes().length) return;
+  state.modal = { type: 'free', cookingId: null, condIds: [], qty: 1 };
+  document.getElementById('modal-title').textContent = '自由组合';
+  document.getElementById('modal-sub').innerHTML =
+    '<div class="fixed-box">' + selectedDishes().map(d => esc(d.name)).join(' + ') +
+    '　小计 ' + money(comboBasePrice()) + '</div>';
+  const group = document.getElementById('modal-cooking-group');
+  group.classList.remove('hidden');
+  document.getElementById('modal-cooking-title').textContent = '做法（单选，可不加）';
   renderChips();
   document.getElementById('modal-qty').value = '1';
   document.getElementById('modal').classList.add('show');
 }
-function closeModal() { document.getElementById('modal').classList.remove('show'); }
-function renderChips() {
-  const c = state.catalog.cookings.map(x =>
-    '<div class="chip ' + (state.modal.cookingId === x.id ? 'active' : '') +
-      '" onclick="toggleCooking(' + x.id + ')">' + esc(x.name) +
-      ' +' + money(x.extra_price) + '</div>').join('');
-  document.getElementById('cooking-chips').innerHTML =
-    '<div class="chip ' + (state.modal.cookingId === null ? 'active' : '') +
-    '" onclick="toggleCooking(null)">不加做法</div>' + c;
-  document.getElementById('condiment-chips').innerHTML = state.catalog.condiments.map(x =>
-    '<div class="chip ' + (state.modal.condIds.includes(x.id) ? 'active' : '') +
-      '" onclick="toggleCondiment(' + x.id + ')">' + esc(x.name) +
-      ' +' + money(x.extra_price) + '</div>').join('');
+
+function openRecipeModal(recipeId) {
+  const r = (state.catalog.recipes || []).find(x => x.id === recipeId);
+  if (!r || (r.max_qty || 0) <= 0) return;
+  state.modal = { type: 'recipe', recipeId: recipeId, condIds: [], qty: 1 };
+  document.getElementById('modal-title').textContent = r.name;
+  document.getElementById('modal-sub').innerHTML =
+    '<div class="fixed-box">固定做法：' + esc(r.cooking_name || '无') + '　' +
+    money(r.price) + '（调料另计）</div>' +
+    '<div class="order-item-sub" style="margin-top:6px">含：' +
+    esc((r.items || []).map(it => it.dish_name + '×' + it.qty).join('、')) + '</div>';
+  document.getElementById('modal-cooking-group').classList.add('hidden');
+  renderChips();
+  document.getElementById('modal-qty').value = '1';
+  document.getElementById('modal').classList.add('show');
 }
+
+function closeModal() {
+  document.getElementById('modal').classList.remove('show');
+  state.modal = null;
+}
+
+function renderChips() {
+  const m = state.modal;
+  if (!m) return;
+  const cookingHtml = state.catalog.cookings.map(x =>
+    '<div class="chip ' + (m.cookingId === x.id ? 'active' : '') +
+    '" onclick="toggleCooking(' + x.id + ')">' + esc(x.name) +
+    ' +' + money(x.extra_price) + '</div>').join('');
+  document.getElementById('cooking-chips').innerHTML =
+    '<div class="chip ' + (m.cookingId === null ? 'active' : '') +
+    '" onclick="toggleCooking(null)">不加做法</div>' + cookingHtml;
+  document.getElementById('condiment-chips').innerHTML =
+    state.catalog.condiments.map(x =>
+    '<div class="chip ' + (m.condIds.includes(x.id) ? 'active' : '') +
+    '" onclick="toggleCondiment(' + x.id + ')">' + esc(x.name) +
+    ' +' + money(x.extra_price) + '</div>').join('');
+  renderModalPrice();
+}
+
+function renderModalPrice() {
+  const m = state.modal;
+  if (!m) return;
+  let base;
+  let label;
+  if (m.type === 'recipe') {
+    const r = state.catalog.recipes.find(x => x.id === m.recipeId);
+    base = r ? r.price : 0;
+    label = '菜谱价';
+  } else {
+    base = comboBasePrice();
+    label = '菜品小计';
+  }
+  let extra = 0;
+  const ck = state.catalog.cookings.find(c => c.id === m.cookingId);
+  if (m.type === 'free' && ck) extra += ck.extra_price;
+  m.condIds.forEach(id => {
+    const c = state.catalog.condiments.find(x => x.id === id);
+    if (c) extra += c.extra_price;
+  });
+  document.getElementById('modal-price').innerHTML =
+    label + ' ' + money(base) + (extra ? ' + 加价 ' + money(extra) : '') +
+    ' ＝ 每份 <b>' + money(base + extra) + '</b>';
+}
+
 function toggleCooking(id) { state.modal.cookingId = id; renderChips(); }
 function toggleCondiment(id) {
   const i = state.modal.condIds.indexOf(id);
@@ -93,47 +246,104 @@ function toggleCondiment(id) {
 function modalQty(delta) {
   state.modal.qty = Math.max(1, Math.min(99, state.modal.qty + delta));
   document.getElementById('modal-qty').value = String(state.modal.qty);
+  renderModalPrice();
 }
 
-function unitPrice(dishId, cookingId, condIds) {
-  const dish = state.catalog.dishes.find(d => d.id === dishId);
-  let price = dish ? dish.price : 0;
-  const ck = state.catalog.cookings.find(c => c.id === cookingId);
-  if (ck) price += ck.extra_price;
-  condIds.forEach(id => {
+function lineUnitPrice(m) {
+  let base;
+  if (m.type === 'recipe') {
+    const r = state.catalog.recipes.find(x => x.id === m.recipeId);
+    base = r ? r.price : 0;
+  } else {
+    base = comboBasePrice();
+    const ck = state.catalog.cookings.find(c => c.id === m.cookingId);
+    if (ck) base += ck.extra_price;
+  }
+  let extra = 0;
+  m.condIds.forEach(id => {
     const c = state.catalog.condiments.find(x => x.id === id);
-    if (c) price += c.extra_price;
+    if (c) extra += c.extra_price;
   });
-  return Math.round(price * 100) / 100;
+  return Math.round((base + extra) * 100) / 100;
 }
-function itemKey(it) {
-  return [it.dish_id, it.cooking_id || 0, (it.condiment_ids || []).slice().sort((a, b) => a - b).join(',')].join('|');
+
+/* Stock check helper: total demand per dish across the whole basket. */
+function basketDemandFor(dishId) {
+  let need = 0;
+  state.basket.forEach(b => {
+    if (b.mode === 'free') {
+      if ((b.dish_ids || []).includes(dishId)) need += b.qty;
+    } else {
+      const r = (state.catalog.recipes || []).find(x => x.id === b.recipe_id);
+      const c = (r && r.items || []).find(it => it.dish_id === dishId);
+      if (c) need += c.qty * b.qty;
+    }
+  });
+  return need;
+}
+
+function checkStockBeforeAdd(m, qty, excludeKey) {
+  if (m.type === 'recipe') {
+    const r = state.catalog.recipes.find(x => x.id === m.recipeId);
+    if (!r) return false;
+    for (const c of r.items) {
+      const dish = state.catalog.dishes.find(d => d.id === c.dish_id);
+      if (!dish) continue;
+      const need = basketDemandFor(c.dish_id) + c.qty * qty;
+      if (need > dish.stock) {
+        toast('库存不足：' + dish.name + ' 仅剩 ' + dish.stock + ' 份');
+        return false;
+      }
+    }
+    return true;
+  }
+  for (const d of selectedDishes()) {
+    const needFromBasket = basketDemandFor(d.id); // modal line not yet in basket
+    if (needFromBasket + qty > d.stock) {
+      toast('库存不足：' + d.name + ' 仅剩 ' + d.stock + ' 份');
+      return false;
+    }
+  }
+  return true;
+}
+
+function lineKey(m, condIds) {
+  const c = condIds.slice().sort((a, b) => a - b).join(',');
+  if (m.type === 'recipe') return 'R|' + m.recipe_id + '|' + c;
+  const ids = selectedDishes().map(d => d.id).sort((a, b) => a - b).join(',');
+  return 'F|' + ids + '|' + (m.cookingId || 0) + '|' + c;
 }
 
 function confirmAdd() {
   const m = state.modal;
-  const dish = state.catalog.dishes.find(d => d.id === m.dishId);
-  if (!dish) return;
+  if (!m) return;
   const condIds = m.condIds.slice().sort((a, b) => a - b);
-  const item = {
-    dish_id: m.dishId,
-    cooking_id: m.cookingId,
-    condiment_ids: condIds,
-    qty: m.qty,
-    dish_name: dish.name,
-    unit_price: unitPrice(m.dishId, m.cookingId, condIds),
-    key: '',
-  };
-  item.key = itemKey(item);
-  const existing = state.basket.find(b => b.key === item.key);
-  let need = item.qty;
-  if (existing) need += existing.qty;
-  if (need > dish.stock) {
-    toast('库存不足：' + dish.name + ' 仅剩 ' + dish.stock + ' 份');
-    return;
+  if (!checkStockBeforeAdd(m, m.qty, null)) return;
+  const key = lineKey(m, condIds);
+  const existing = state.basket.find(b => b.key === key);
+  if (existing) {
+    existing.qty += m.qty;
+  } else {
+    const base = m.type === 'recipe'
+      ? (state.catalog.recipes.find(r => r.id === m.recipeId) || {}).name
+      : selectedDishes().map(d => d.name).join(' + ');
+    state.basket.push({
+      mode: m.type,
+      title: base,
+      recipe_id: m.type === 'recipe' ? m.recipeId : undefined,
+      dish_ids: m.type === 'free' ? selectedDishes().map(d => d.id) : undefined,
+      cooking_id: m.type === 'free' ? (m.cookingId || null) : undefined,
+      condiment_ids: condIds,
+      condiment_names: condIds.map(id => {
+        const c = state.catalog.condiments.find(x => x.id === id);
+        return c ? c.name : '';
+      }).filter(Boolean),
+      qty: m.qty,
+      key: key,
+      unit_price: lineUnitPrice(m),
+    });
   }
-  if (existing) existing.qty = need;
-  else state.basket.push(item);
+  if (m.type === 'free') clearComboSelection();
   renderBasket();
   closeModal();
   toast('已加入购物篮');
@@ -156,14 +366,12 @@ function renderBasket() {
     return;
   }
   el.innerHTML = state.basket.map(b => {
-    const ck = state.catalog.cookings.find(c => c.id === b.cooking_id);
-    const conds = b.condiment_ids.map(id => {
-      const c = state.catalog.condiments.find(x => x.id === id);
-      return c ? c.name : '';
-    }).filter(Boolean);
-    const desc = [ck ? ck.name : '', conds.join('、')].filter(Boolean).join(' / ') || '默认做法';
+    const badge = b.mode === 'recipe'
+      ? '<span class="mode-badge recipe">菜谱</span>'
+      : '<span class="mode-badge free">自由组合</span>';
+    const desc = (b.condiment_names && b.condiment_names.length ? '调料：' + b.condiment_names.join('、') : '无调料');
     return '<div class="basket-item">' +
-      '<div class="info"><div>' + esc(b.dish_name) + '</div>' +
+      '<div class="info"><div>' + badge + esc(b.title) + '</div>' +
         '<div class="desc">' + esc(desc) + ' · ' + money(b.unit_price) + '/份</div></div>' +
       '<div class="qty">' +
         '<button class="ghost small" onclick="changeQty(\'' + b.key + '\',-1)">−</button>' +
@@ -178,17 +386,34 @@ function renderBasket() {
   totalEl.classList.remove('hidden');
   checkoutBtn.classList.remove('hidden');
 }
+
 function changeQty(key, delta) {
   const b = state.basket.find(x => x.key === key);
   if (!b) return;
-  const dish = state.catalog.dishes.find(d => d.id === b.dish_id);
   const next = b.qty + delta;
   if (next < 1) { removeItem(key); return; }
-  const others = state.basket.filter(x => x.key !== key && x.dish_id === b.dish_id)
-    .reduce((s, x) => s + x.qty, 0);
-  if (dish && next + others > dish.stock) {
-    toast('库存不足：' + dish.name + ' 仅剩 ' + dish.stock + ' 份');
-    return;
+  if (b.mode === 'free') {
+    // demand for each dish excluding this basket line, plus the new qty
+    for (const did of b.dish_ids || []) {
+      const dish = state.catalog.dishes.find(d => d.id === did);
+      if (!dish) continue;
+      const others = basketDemandFor(did) - b.qty;
+      if (others + next > dish.stock) {
+        toast('库存不足：' + dish.name + ' 仅剩 ' + dish.stock + ' 份');
+        return;
+      }
+    }
+  } else {
+    const r = (state.catalog.recipes || []).find(x => x.id === b.recipe_id);
+    for (const c of (r && r.items) || []) {
+      const dish = state.catalog.dishes.find(d => d.id === c.dish_id);
+      if (!dish) continue;
+      const others = basketDemandFor(c.dish_id) - c.qty * b.qty;
+      if (others + c.qty * next > dish.stock) {
+        toast('库存不足：' + dish.name + ' 仅剩 ' + dish.stock + ' 份');
+        return;
+      }
+    }
   }
   b.qty = next;
   renderBasket();
@@ -210,16 +435,26 @@ async function submitOrder() {
   const phone = document.getElementById('f-phone').value.trim();
   if (!name) { toast('请填写姓名'); return; }
   if (!phone) { toast('请填写电话'); return; }
+  const items = state.basket.map(b => {
+    if (b.mode === 'recipe') {
+      return {
+        mode: 'recipe', recipe_id: b.recipe_id,
+        condiment_ids: b.condiment_ids, qty: b.qty,
+      };
+    }
+    return {
+      mode: 'free', dish_ids: b.dish_ids,
+      cooking_id: b.cooking_id || null,
+      condiment_ids: b.condiment_ids, qty: b.qty,
+    };
+  });
   const payload = {
     customer_name: name,
     customer_phone: phone,
     table_no: document.getElementById('f-table').value.trim(),
     pickup_time: document.getElementById('f-time').value.trim(),
     note: document.getElementById('f-note').value.trim(),
-    items: state.basket.map(b => ({
-      dish_id: b.dish_id, cooking_id: b.cooking_id,
-      condiment_ids: b.condiment_ids, qty: b.qty,
-    })),
+    items: items,
   };
   try {
     const res = await api('/api/order', {
@@ -238,14 +473,37 @@ async function submitOrder() {
     toast('下单失败：' + e.message);
   }
 }
-function resetAll() {
-  location.reload();
-}
+function resetAll() { location.reload(); }
 
-/* ---- query / cancel --------------------------------------------------- */
+/* ---- order detail rendering (query + cancel) -------------------------- */
 function statusBadge(s) {
   return '<span class="status-badge ' + esc(s) + '">' + esc(s) + '</span>';
 }
+function renderOrderItems(items) {
+  return (items || []).map(it => {
+    const badge = it.mode === 'recipe'
+      ? '<span class="mode-badge recipe">菜谱</span>'
+      : '<span class="mode-badge free">自由组合</span>';
+    const title = it.title || it.recipe_name || it.dish_name || '菜品';
+    let dishesText = '';
+    if (it.dishes && it.dishes.length) {
+      dishesText = it.dishes.map(d => d.name + '×' + (d.qty || 1)).join('、');
+    }
+    const cookingText = it.cooking_name
+      ? it.cooking_name
+      : (it.mode === 'recipe' ? '无固定做法' : '不加做法');
+    const condNames = (it.condiments && it.condiments.length)
+      ? it.condiments.map(c => c.name).join('、')
+      : (it.condiment_names || []).join('、') || '无';
+    return '<div class="order-item-block">' +
+      '<div>' + badge + '<b>' + esc(title) + '</b> ×' + (it.qty || 1) +
+      ' · ' + money(it.unit_price) + '/份 = <b>' + money((it.unit_price || 0) * (it.qty || 1)) + '</b></div>' +
+      '<div class="order-item-sub">包含：' + esc(dishesText || '-') + '</div>' +
+      '<div class="order-item-sub">做法：' + esc(cookingText) + ' ｜ 调料：' + esc(condNames) + '</div>' +
+      '</div>';
+  }).join('');
+}
+
 async function queryOrder() {
   const no = document.getElementById('q-orderno').value.trim();
   const phone = document.getElementById('q-phone').value.trim();
@@ -255,15 +513,12 @@ async function queryOrder() {
     const r = await api('/api/order?order_no=' + encodeURIComponent(no) + '&phone=' + encodeURIComponent(phone));
     const elapsed = Date.now() / 1000 - r.created_at;
     const canCancel = r.status === '待付款' && elapsed <= 300;
-    const lines = (r.items || []).map(it =>
-      '<div class="order-line">' + esc(it.dish_name || '菜品') + ' ×' + it.qty +
-      ' · ' + money(it.unit_price) + '/份</div>').join('');
     box.innerHTML =
       '<div class="order-card">' +
       '<h3>订单 ' + esc(r.order_no) + ' ' + statusBadge(r.status) + '</h3>' +
       '<div class="order-line">姓名：' + esc(r.customer_name) + '　电话：' + esc(r.customer_phone) + '</div>' +
       '<div class="order-line">下单时间：' + esc(r.created_iso) + '</div>' +
-      lines +
+      renderOrderItems(r.items) +
       '<div class="order-line"><b>总价：' + money(r.total) + '</b></div>' +
       (canCancel ? '<div class="status-actions"><button class="ghost small" onclick="cancelOrder()">取消订单（退库存）</button></div>' : '') +
       '</div>';
@@ -288,3 +543,4 @@ async function cancelOrder() {
 }
 
 loadCatalog();
+switchMode('free');

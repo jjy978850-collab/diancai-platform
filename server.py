@@ -18,6 +18,10 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 HOST = "0.0.0.0"
 PORT = 8080
+MAX_BODY_BYTES = 12 * 1024 * 1024  # accommodates 5MB image as base64 JSON
+
+# Ensure webp MIME type is registered on platforms where it may be absent.
+mimetypes.add_type("image/webp", ".webp")
 
 # (HTTP method, path) -> handler(params, body) -> (status_code, dict)
 ROUTES = {
@@ -27,8 +31,11 @@ ROUTES = {
     ("POST", "/api/order/cancel"): api.cancel_order,
     ("POST", "/api/admin/login"): api.admin_login,
     ("GET", "/api/admin/catalog"): api.admin_catalog,
+    ("POST", "/api/admin/upload"): api.admin_upload_image,
     ("POST", "/api/admin/save"): api.admin_save_item,
     ("POST", "/api/admin/delete"): api.admin_delete_item,
+    ("POST", "/api/admin/recipe/save"): api.admin_save_recipe,
+    ("POST", "/api/admin/recipe/delete"): api.admin_delete_recipe,
     ("GET", "/api/admin/orders"): api.admin_orders,
     ("POST", "/api/admin/status"): api.admin_set_status,
     ("POST", "/api/admin/add-order"): api.admin_add_order,
@@ -54,7 +61,7 @@ def _local_ip():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Diancai/1.0"
+    server_version = "Diancai/2.0"
 
     # ---- response helpers ------------------------------------------------
     def _send_bytes(self, status, raw, content_type):
@@ -86,10 +93,16 @@ class Handler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = 0
+            if length > MAX_BODY_BYTES:
+                self._send_json(413, {"error": "请求内容过大（图片请控制在 5MB 以内）"})
+                return
             raw = self.rfile.read(length) if length else b""
             if raw:
                 try:
-                    body.update(json.loads(raw.decode("utf-8")))
+                    parsed_body = json.loads(raw.decode("utf-8"))
+                    if not isinstance(parsed_body, dict):
+                        raise ValueError("JSON root must be object")
+                    body.update(parsed_body)
                 except (ValueError, UnicodeDecodeError):
                     self._send_json(400, {"error": "请求体不是合法 JSON"})
                     return
@@ -148,10 +161,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     db.init_db()
+    api.ensure_upload_dir()
     ip = _local_ip()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print("=" * 48)
-    print("  扫码点菜服务已启动 (Python 标准库, 零依赖)")
+    print("  扫码点菜服务已启动 v2 (Python 标准库, 零依赖)")
     print("  顾客端: http://127.0.0.1:%d/" % PORT)
     print("  顾客端(局域网): http://%s:%d/" % (ip, PORT))
     print("  后台端: http://%s:%d/admin" % (ip, PORT))

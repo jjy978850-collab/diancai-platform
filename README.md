@@ -1,41 +1,67 @@
 # Scan-to-Order Platform (扫码点菜)
 
 A minimal, self-hosted QR-code ordering system for a small restaurant. Customers
-scan a code, open the webpage on their phone, build a dish with cooking styles
-and condiments, place an order, and pay offline. The owner manages everything
-from a single admin page.
+scan a code, open the webpage on their phone, order freely combined dishes or
+preset recipes with condiments, place an order, and pay offline. The owner
+manages dishes, cooking styles, condiments, recipes, images, and orders from a
+single admin page.
 
-First version scope: under 30 dishes, under 10 orders/day, one owner, local
-deployment on a shop computer. Built with the **Python standard library only**
-(`http.server` + `sqlite3`) — no third-party packages, no build step.
+Scope: under 30 dishes, under 10 orders/day, one owner, local deployment on a
+shop computer. Built with the **Python standard library only** (`http.server` +
+`sqlite3`) — no third-party packages, no build step.
 
 ## Features
 
-Customer page (`/`)
+### Customer page (`/`)
 
-- Browse the menu with name, price and stock; sold-out dishes cannot be selected.
-- For each dish, freely combine one cooking style and any number of condiments,
-  each with its own surcharge (may be ¥0).
-- Add multiple combinations to a basket; edit quantities or remove items anytime.
-- Live total: `Σ (dish price + cooking surcharge + condiment surcharges) × qty`.
-- Checkout requires name and phone; table number, pickup time and notes are optional.
-- Placing an order decrements stock atomically (only dishes carry stock). Insufficient
-  stock is reported clearly.
-- On success the order number and total are shown, with placeholder slots for the
-  WeChat / Alipay payment codes. Customers scan and pay offline.
-- Look up an order by order number + phone. Within 5 minutes of placing a
-  `待付款` order, the customer can cancel it and stock is restored.
+- **Dish & recipe reference images**: displays uploaded photos for dishes and
+  recipes; items without an image show a clean placeholder.
+- **Dual ordering modes** (switchable tabs):
+  - **Free mode (自由模式)**: combine one or more single dishes into a single
+    order item, choose one cooking style (optional) and any number of
+    condiments (optional).
+    - Unit price = `Σ(dish prices) + cooking surcharge + condiment surcharges`.
+    - Stock: decrements stock for every dish in the combination.
+  - **Recipe mode (菜谱模式)**: choose from owner-preset recipes with fixed
+    dish combinations and a fixed cooking style (locked/read-only). Customers can
+    only choose condiments (optional, multi-select).
+    - Unit price = `recipe price + condiment surcharges`.
+    - Stock: decrements stock for every dish included in the recipe (× quantity
+      in the recipe × order item quantity).
+- **Mixed basket**: freely mix free-combo and recipe items in one basket with
+  live total and aggregate stock checking across all dishes in the basket.
+- Checkout requires name and phone; table number, pickup time and notes are
+  optional.
+- Placing an order decrements stock atomically (only dishes carry stock).
+  Insufficient stock is reported clearly.
+- On success the order number and total are shown, with placeholder slots for
+  the WeChat / Alipay payment codes. Customers scan and pay offline.
+- **Order lookup & cancel**: look up an order by order number + phone. Each
+  item clearly shows its mode (`自由组合` / `菜谱`), included dishes and
+  quantities, cooking style, and condiments. Within 5 minutes of placing a
+  `待付款` order, the customer can cancel it and all dish stock is restored.
 
-Admin page (`/admin`)
+### Admin page (`/admin`)
 
 - Password login (default `admin123`).
-- Add / edit / delete dishes, cooking styles and condiments.
-- Order list with status workflow `待付款 → 已付款 → 制作中 → 已完成 / 已取消`.
-  Cancelling an order from the admin side also restores stock.
+- Add / edit / delete dishes (with optional reference image upload), cooking
+  styles, and condiments.
+  - Image uploads accept `png`, `jpg`/`jpeg`, and `webp` up to **5 MB**. Files
+    are validated by extension, size, and header signature, and saved under
+    `static/uploads/` (excluded from git via `.gitignore`).
+  - Dishes currently referenced by a recipe cannot be deleted until the recipe
+    is updated or removed.
+- **Recipe management (菜谱管理)**: add, edit, delete, and toggle on/off shelf
+  for preset recipes (name, included dishes & quantities, fixed cooking style,
+  fixed price, optional reference image, active status).
+- **Order list**: clearly displays each item's mode (`自由组合` / `菜谱`),
+  included dishes and quantities, cooking style, condiments, unit price, and
+  line total. Status workflow: `待付款 → 已付款 → 制作中 → 已完成 / 已取消`.
+  Cancelling an order from the admin side restores stock.
 - New-order notification: the admin page polls every 4 seconds, plays a short
   beep and highlights new orders.
-- Manually add offline orders (choose a dish combination, optionally mark as
-  already paid offline).
+- Manually add offline orders (supports both free-combo and recipe modes,
+  optionally marked as already paid offline).
 
 ## Run
 
@@ -53,9 +79,17 @@ Open on the shop computer:
 On a phone connected to the same Wi-Fi, use the printed LAN address instead,
 e.g. `http://192.168.1.20:8080/`. Press `Ctrl+C` to stop the server.
 
-SQLite data lives in `diancai.db`, created automatically on first run together
-with sample data (5 dishes, 4 cooking styles, 4 condiments). Back up this file
-to preserve orders.
+SQLite data lives in `diancai.db`:
+
+- **Fresh start (no existing DB)**: automatically creates tables and seeds
+  sample data (5 dishes, 4 cooking styles, 4 condiments, 2 sample recipes).
+- **Upgrade from v1 (existing DB)**: automatically runs idempotent migrations
+  (adds `dishes.image_path`, creates `recipes` and `recipe_items` tables) while
+  preserving all existing dishes, options, and orders. Legacy orders remain
+  readable and cancellable with stock restore.
+
+Back up `diancai.db` and `static/uploads/` to preserve orders and uploaded
+images.
 
 ## Change the admin password
 
@@ -80,7 +114,8 @@ the customer page will show it automatically. No code change needed.
 1. Copy the whole `diancai` folder to the shop computer (Python 3.7+ required).
 2. Run `python server.py`.
 3. On the shop router, point the QR code at `http://<shop-LAN-IP>:8080/`.
-4. Keep `diancai.db` backed up; protect physical access to the shop computer.
+4. Keep `diancai.db` and `static/uploads/` backed up; protect physical access to
+   the shop computer.
 
 Notes:
 
@@ -92,8 +127,12 @@ Notes:
 
 ## Module layout
 
-- `server.py` — HTTP entry point, routing and static file serving.
-- `api.py` — request handlers and business logic (validation, stock, orders).
-- `db.py` — SQLite schema, seed data and atomic stock helpers.
+- `server.py` — HTTP entry point, routing, payload limits and static file serving.
+- `api.py` — request handlers and business logic (validation, image uploads,
+  recipes, stock, orders).
+- `db.py` — SQLite schema, automatic v1→v2 migration, seed data and atomic
+  stock helpers.
 - `static/` — customer page, admin page, shared CSS and JS.
-- `diancai.db` — generated at runtime (not committed).
+- `static/uploads/` — uploaded dish/recipe reference images (created at runtime,
+  git-ignored).
+- `diancai.db` — generated at runtime (git-ignored).

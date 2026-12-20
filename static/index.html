@@ -15,7 +15,26 @@
   <main>
     <section>
       <h2>菜单</h2>
-      <div id="menu" class="dish-list"><div class="empty">加载中…</div></div>
+      <div class="mode-tabs">
+        <button id="mode-free-btn" class="active" onclick="switchMode('free')">自由模式（单菜组合）</button>
+        <button id="mode-recipe-btn" onclick="switchMode('recipe')">菜谱模式（固定套餐）</button>
+      </div>
+      <div id="mode-hint" class="mode-hint">可勾选 1 个或多个单菜组合成一份，自选做法和调料。</div>
+
+      <div id="free-panel">
+        <div id="menu" class="dish-list"><div class="empty">加载中…</div></div>
+        <div id="combo-bar" class="combo-bar hidden">
+          <div id="combo-summary" class="combo-summary"></div>
+          <div class="combo-actions">
+            <button class="ghost small" onclick="clearComboSelection()">清选</button>
+            <button class="primary small" onclick="openFreeComboModal()">选做法/调料并加入</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="recipe-panel" class="hidden">
+        <div id="recipe-menu" class="dish-list"><div class="empty">加载中…</div></div>
+      </div>
     </section>
 
     <section>
@@ -68,18 +87,20 @@
   <div id="modal" class="overlay">
     <div class="sheet">
       <h2 id="modal-title">选做法和调料</h2>
-      <div class="opt-group">
-        <div class="title">做法（单选，可不加）</div>
+      <div id="modal-sub" class="modal-sub"></div>
+      <div id="modal-cooking-group" class="opt-group">
+        <div class="title" id="modal-cooking-title">做法（单选，可不加）</div>
         <div id="cooking-chips" class="chips"></div>
       </div>
       <div class="opt-group">
-        <div class="title">调料（可多选）</div>
+        <div class="title">调料（可多选，可不选）</div>
         <div id="condiment-chips" class="chips"></div>
       </div>
       <div class="opt-group">
         <div class="title">数量</div>
         <div class="qty"><button class="ghost small" onclick="modalQty(-1)">−</button><input id="modal-qty" value="1" readonly><button class="ghost small" onclick="modalQty(1)">+</button></div>
       </div>
+      <div id="modal-price" class="modal-price"></div>
       <div class="sheet-actions">
         <button class="ghost" onclick="closeModal()">取消</button>
         <button onclick="confirmAdd()">加入购物篮</button>

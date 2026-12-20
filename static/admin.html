@@ -24,6 +24,7 @@
         <button data-tab="dishes" class="active" onclick="switchTab('dishes')">菜品</button>
         <button data-tab="cookings" onclick="switchTab('cookings')">做法</button>
         <button data-tab="condiments" onclick="switchTab('condiments')">调料</button>
+        <button data-tab="recipes" onclick="switchTab('recipes')">菜谱</button>
         <button data-tab="orders" onclick="switchTab('orders')">订单</button>
         <button data-tab="manual" onclick="switchTab('manual')">手动加单</button>
         <button class="ghost" onclick="logout()">退出</button>
@@ -40,6 +41,40 @@
         </div>
       </section>
 
+      <section id="tab-recipes" class="hidden">
+        <h2>菜谱管理</h2>
+        <div id="recipes-list"><div class="empty">加载中…</div></div>
+        <h3 id="recipe-form-title" style="margin-top:16px">新增菜谱</h3>
+        <div class="form-grid">
+          <label class="field">菜谱名称<input id="rf-name" placeholder="如：排骨能量套餐"></label>
+          <label class="field">定价（元）<input id="rf-price" type="number" step="0.01" min="0" placeholder="0.00"></label>
+          <label class="field">固定做法（可选）
+            <select id="rf-cooking"></select>
+          </label>
+          <label class="field">状态
+            <div style="padding-top:10px"><label class="inline"><input id="rf-active" type="checkbox" checked> 上架销售</label></div>
+          </label>
+          <div class="field full">
+            <div>包含的菜品及数量 <button type="button" class="ghost small" onclick="addRecipeItemRow()">+ 添加菜品</button></div>
+            <div id="rf-items" style="margin-top:6px"></div>
+          </div>
+          <div class="field full">
+            <div>参考图（可选，png/jpg/webp，≤5MB）</div>
+            <div class="upload-box">
+              <div id="rf-img-preview" class="upload-preview-placeholder">无图</div>
+              <div style="flex:1;min-width:180px">
+                <input id="rf-img-file" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" onchange="uploadImageFromInput(this, 'recipe')">
+                <button type="button" class="ghost small" onclick="clearFormImage('recipe')">清除图片</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;margin-top:8px">
+          <button onclick="saveRecipe()">保存菜谱</button>
+          <button class="ghost" onclick="resetRecipeForm()">清空</button>
+        </div>
+      </section>
+
       <section id="tab-orders" class="hidden">
         <h2>订单列表 <button class="ghost small" onclick="refreshOrders(false)">刷新</button></h2>
         <p class="empty">每 4 秒自动刷新；有新订单会响铃并高亮。</p>
@@ -49,12 +84,25 @@
       <section id="tab-manual" class="hidden">
         <h2>手动添加线下订单</h2>
         <div class="form-grid">
-          <label class="field">菜品
-            <select id="m-dish"></select>
+          <label class="field full">点菜模式
+            <select id="m-mode" onchange="toggleManualMode()">
+              <option value="free">自由组合（单菜任意组合）</option>
+              <option value="recipe">菜谱（固定组合 + 固定做法）</option>
+            </select>
           </label>
-          <label class="field">做法（可不加）
-            <select id="m-cooking"></select>
-          </label>
+          <div id="m-free-fields" class="field full">
+            <div>选择单菜（可勾选多个组合）</div>
+            <div id="m-dishes" class="manual-dishes"></div>
+            <label class="field">做法（可不加）
+              <select id="m-cooking"></select>
+            </label>
+          </div>
+          <div id="m-recipe-fields" class="field full hidden">
+            <label class="field">选择菜谱（做法固定）
+              <select id="m-recipe" onchange="updateManualRecipeInfo()"></select>
+            </label>
+            <div id="m-recipe-info" class="empty" style="padding:0 0 6px"></div>
+          </div>
           <label class="field full">调料（可多选，按住 Ctrl 多选）
             <select id="m-condiments" multiple size="4"></select>
           </label>
