@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>后台管理 - 扫码点菜</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>后台管理</h1>
+    <div class="sub" id="admin-sub">店主专用</div>
+  </header>
+
+  <main>
+    <section id="login-section" class="login-box">
+      <h2>店主登录</h2>
+      <label class="field">密码<input id="admin-pwd" type="password" placeholder="默认 admin123"></label>
+      <button style="width:100%" onclick="adminLogin()">登录</button>
+    </section>
+
+    <div id="app" class="hidden">
+      <div class="admin-tabs">
+        <button data-tab="dishes" class="active" onclick="switchTab('dishes')">菜品</button>
+        <button data-tab="cookings" onclick="switchTab('cookings')">做法</button>
+        <button data-tab="condiments" onclick="switchTab('condiments')">调料</button>
+        <button data-tab="orders" onclick="switchTab('orders')">订单</button>
+        <button data-tab="manual" onclick="switchTab('manual')">手动加单</button>
+        <button class="ghost" onclick="logout()">退出</button>
+      </div>
+
+      <section id="tab-catalog">
+        <h2 id="catalog-title">菜品管理</h2>
+        <div id="catalog-list"><div class="empty">加载中…</div></div>
+        <h3 id="catalog-form-title" style="margin-top:16px">新增</h3>
+        <div id="catalog-form" class="form-grid"></div>
+        <div style="display:flex;gap:10px;margin-top:8px">
+          <button onclick="saveCatalogItem()">保存</button>
+          <button class="ghost" onclick="resetCatalogForm()">清空</button>
+        </div>
+      </section>
+
+      <section id="tab-orders" class="hidden">
+        <h2>订单列表 <button class="ghost small" onclick="refreshOrders(false)">刷新</button></h2>
+        <p class="empty">每 4 秒自动刷新；有新订单会响铃并高亮。</p>
+        <div id="orders-list"></div>
+      </section>
+
+      <section id="tab-manual" class="hidden">
+        <h2>手动添加线下订单</h2>
+        <div class="form-grid">
+          <label class="field">菜品
+            <select id="m-dish"></select>
+          </label>
+          <label class="field">做法（可不加）
+            <select id="m-cooking"></select>
+          </label>
+          <label class="field full">调料（可多选，按住 Ctrl 多选）
+            <select id="m-condiments" multiple size="4"></select>
+          </label>
+          <label class="field">数量<input id="m-qty" type="number" value="1" min="1"></label>
+          <label class="field">顾客姓名<input id="m-name" value="线下顾客"></label>
+          <label class="field">电话<input id="m-phone" type="tel"></label>
+          <label class="field">桌号<input id="m-table"></label>
+          <label class="field">备注<input id="m-note"></label>
+          <label class="field full"><label class="inline"><input id="m-paid" type="checkbox" checked> 已线下付款</label></label>
+        </div>
+        <button style="width:100%" onclick="submitManual()">添加订单</button>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast"></div>
+  <script src="/static/admin.js"></script>
+</body>
+</html>

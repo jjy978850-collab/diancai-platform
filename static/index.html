@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>扫码点菜</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>扫码点菜</h1>
+    <div class="sub">选菜 → 下单 → 扫码付款 → 等餐</div>
+  </header>
+
+  <main>
+    <section>
+      <h2>菜单</h2>
+      <div id="menu" class="dish-list"><div class="empty">加载中…</div></div>
+    </section>
+
+    <section>
+      <h2>购物篮 <span id="basket-count" class="pill">0</span></h2>
+      <div id="basket"><div class="empty">还没选菜</div></div>
+      <div id="basket-total" class="total-line hidden">合计 <span id="total-value">¥0.00</span></div>
+      <button id="checkout-btn" class="hidden" style="width:100%" onclick="showCheckout()">去下单</button>
+    </section>
+
+    <section id="checkout-section" class="hidden">
+      <h2>填写下单信息</h2>
+      <label class="field">姓名 <span class="req">*</span><input id="f-name" placeholder="怎么称呼您"></label>
+      <label class="field">电话 <span class="req">*</span><input id="f-phone" type="tel" placeholder="联系电话"></label>
+      <label class="field">桌号（选填）<input id="f-table" placeholder="如：3 号桌"></label>
+      <label class="field">取餐时间（选填）<input id="f-time" placeholder="如：12:30"></label>
+      <label class="field">备注（选填）<textarea id="f-note" rows="2" placeholder="口味、忌口等"></textarea></label>
+      <div style="display:flex;gap:10px">
+        <button style="flex:1" onclick="submitOrder()">确认下单</button>
+        <button class="ghost" style="flex:1" onclick="hideCheckout()">返回</button>
+      </div>
+    </section>
+
+    <section id="result-section" class="hidden">
+      <h2>下单成功</h2>
+      <p>订单号：<span id="r-orderno" class="order-no"></span></p>
+      <p>总价：<b id="r-total" style="color:#c0392b;font-size:18px"></b></p>
+      <p class="empty">请扫码线下付款，付款后请等待上菜。可凭订单号 + 电话查询状态。</p>
+      <div class="pay-row">
+        <div class="pay-box">
+          <img src="/static/pay-wechat.png" alt="微信付款码">
+          <div>微信支付（占位，店主替换为真实收款码）</div>
+        </div>
+        <div class="pay-box">
+          <img src="/static/pay-alipay.png" alt="支付宝付款码">
+          <div>支付宝（占位，店主替换为真实收款码）</div>
+        </div>
+      </div>
+      <button class="ghost" style="width:100%;margin-top:12px" onclick="resetAll()">继续点菜</button>
+    </section>
+
+    <section>
+      <h2>查询订单</h2>
+      <label class="field">订单号<input id="q-orderno" placeholder="下单后显示的订单号"></label>
+      <label class="field">电话<input id="q-phone" type="tel" placeholder="下单时填的电话"></label>
+      <button style="width:100%" onclick="queryOrder()">查询</button>
+      <div id="q-result" style="margin-top:12px"></div>
+    </section>
+  </main>
+
+  <div id="modal" class="overlay">
+    <div class="sheet">
+      <h2 id="modal-title">选做法和调料</h2>
+      <div class="opt-group">
+        <div class="title">做法（单选，可不加）</div>
+        <div id="cooking-chips" class="chips"></div>
+      </div>
+      <div class="opt-group">
+        <div class="title">调料（可多选）</div>
+        <div id="condiment-chips" class="chips"></div>
+      </div>
+      <div class="opt-group">
+        <div class="title">数量</div>
+        <div class="qty"><button class="ghost small" onclick="modalQty(-1)">−</button><input id="modal-qty" value="1" readonly><button class="ghost small" onclick="modalQty(1)">+</button></div>
+      </div>
+      <div class="sheet-actions">
+        <button class="ghost" onclick="closeModal()">取消</button>
+        <button onclick="confirmAdd()">加入购物篮</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+  <script src="/static/customer.js"></script>
+</body>
+</html>
