@@ -10,12 +10,101 @@ Third version: three ordering modes.
 The basket freely mixes all three kinds of lines and totals them live.
 */
 const state = {
-  catalog: { dishes: [], cookings: [], condiments: [], recipes: [], combos: [] },
+  catalog: { dishes: [], cookings: [], condiments: [], recipes: [], combos: [], tables: [], coupons: [] },
   basket: [],
+  tableNo: '',  // v4: fixed table from the scanned QR (?table=N)
+  coupon: null, // v4: {code, type, value, desc, discount} applied to the basket
   mode: 'free',
   comboSelection: new Set(), // dish ids selected in free mode
   modal: null, // {type:'free'|'recipe'|'combo', recipeId/comboId, cookingId, condIds, qty}
 };
+
+/* ---- fourth version: table / coupon helpers ---------------------------- */
+function freeAllergens() {
+  return selectedDishes().reduce((acc, d) => acc.concat(d.allergens || []), [])
+    .filter((v, i, a) => a.indexOf(v) === i);
+}
+function allergenTagsHtml(tags, extraClass) {
+  if (!tags || !tags.length) return '';
+  return '<div class="allergen-tags"' + (extraClass ? ' style="' + extraClass + '"' : '') + '>' +
+    tags.map(a => '<span class="allergen-tag">含' + esc(a) + '</span>').join('') + '</div>';
+}
+function specialPriceHtml(regular, special, hasSpecial) {
+  return hasSpecial
+    ? '<span class="price-strike">' + money(regular) + '</span> <span class="price-special">' + money(special) + '</span>'
+    : money(regular);
+}
+function detectTable() {
+  const q = new URLSearchParams(location.search);
+  state.tableNo = (q.get('table') || '').trim();
+  if (!state.tableNo) return;
+  const known = (state.catalog.tables || []).some(t => t.no === state.tableNo);
+  const banner = document.getElementById('table-banner');
+  banner.textContent = known
+    ? ('您正在为 ' + state.tableNo + ' 号桌点餐，同一桌可多次加单')
+    : ('检测到桌号 ' + state.tableNo + '（后台尚未登记该桌号，仍可点餐）');
+  banner.classList.remove('hidden');
+  const f = document.getElementById('f-table');
+  if (f) { f.value = state.tableNo; f.readOnly = true; }
+}
+function renderCouponSection() {
+  const wrap = document.getElementById('coupon-section');
+  if (!wrap) return;
+  const hasBasket = state.basket.length > 0;
+  wrap.classList.toggle('hidden', !hasBasket);
+  if (!hasBasket) return;
+  const avail = document.getElementById('coupon-available');
+  const codes = state.catalog.coupons || [];
+  if (avail) avail.innerHTML = codes.length
+    ? '<div class="coupon-hint">可用券（点选填入）：</div>' + codes.map(c =>
+        '<button class="pill coupon-pill" onclick="fillCoupon(\'' + esc(c.code) + '\')">' +
+        esc(c.code) + '（' + esc(c.desc) + '）</button>').join(' ')
+    : '';
+}
+function fillCoupon(code) {
+  const inp = document.getElementById('f-coupon');
+  inp.value = code;
+  applyCoupon();
+}
+function applyCoupon() {
+  const code = document.getElementById('f-coupon').value.trim().toUpperCase();
+  const el = document.getElementById('coupon-result');
+  const clearBtn = document.getElementById('coupon-clear-btn');
+  if (!code) { el.innerHTML = '<span class="coupon-err">请输入券码</span>'; return; }
+  const c = (state.catalog.coupons || []).find(x => x.code === code);
+  if (!c) {
+    el.innerHTML = '<span class="coupon-err">优惠券不存在、已使用或已过期</span>';
+    state.coupon = null;
+    clearBtn.classList.add('hidden');
+    renderBasket();
+    return;
+  }
+  const total = state.basket.reduce((s, b) => s + b.unit_price * b.qty, 0);
+  const discount = c.type === 'fixed'
+    ? Math.min(c.value, total)
+    : Math.round(total * c.value) / 100;
+  state.coupon = { code: c.code, type: c.type, value: c.value, desc: c.desc,
+                   discount: Math.round(discount * 100) / 100 };
+  el.innerHTML = '<span class="coupon-ok">已使用：' + esc(c.desc) +
+    '，本单立减 ' + money(state.coupon.discount) + '</span>';
+  clearBtn.classList.remove('hidden');
+  renderBasket();
+}
+function clearCoupon() {
+  state.coupon = null;
+  document.getElementById('f-coupon').value = '';
+  document.getElementById('coupon-result').innerHTML = '';
+  document.getElementById('coupon-clear-btn').classList.add('hidden');
+  renderBasket();
+}
+function basketDiscount() {
+  if (!state.coupon) return 0;
+  const total = state.basket.reduce((s, b) => s + b.unit_price * b.qty, 0);
+  const d = state.coupon.type === 'fixed'
+    ? Math.min(state.coupon.value, total)
+    : Math.round(total * state.coupon.value) / 100;
+  return Math.round(d * 100) / 100;
+}
 
 function esc(s) {
   const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -93,7 +182,8 @@ function renderMenu() {
     return '<div class="dish ' + (soldOut ? 'soldout' : '') + (lowStock ? ' lowstock' : '') + (selected ? ' selected' : '') + '">' +
       dishImgHtml(d) +
       '<div class="dish-name">' + esc(d.name) + '</div>' +
-      '<div class="dish-price">' + money(d.price) + '</div>' +
+      '<div class="dish-price">' + specialPriceHtml(d.price, d.special_price, d.has_special) + '</div>' +
+      allergenTagsHtml(d.allergens) +
       '<div class="dish-stock">' + (soldOut ? '已售罄' : (lowStock ? '库存告急 · 仅剩 ' + d.stock + ' 份' : '库存 ' + d.stock)) + '</div>' +
       '<div class="dish-actions">' +
         '<button class="small" ' + (soldOut ? 'disabled' : '') +
@@ -123,6 +213,9 @@ function selectedDishes() {
 }
 
 function comboBasePrice() {
+  return selectedDishes().reduce((s, d) => s + (d.has_special ? d.special_price : d.price), 0);
+}
+function comboRegularPrice() {
   return selectedDishes().reduce((s, d) => s + d.price, 0);
 }
 
@@ -155,7 +248,8 @@ function renderRecipeMenu() {
       '<div class="dish-info">' +
       '<div class="dish-name"><span class="mode-badge recipe">菜谱</span>' + esc(r.name) + '</div>' +
       '<div class="dish-meta">含：' + esc(contains) + '；固定做法：' + esc(r.cooking_name || '无') + '</div>' +
-      '<div class="dish-price">' + money(r.price) + '</div>' +
+      '<div class="dish-price">' + specialPriceHtml(r.price, r.special_price, r.has_special) + '</div>' +
+      allergenTagsHtml(r.allergens) +
       '<div class="dish-stock">' + (soldOut ? '库存不足' : '可做 ' + r.max_qty + ' 份') + '</div>' +
       '<div class="dish-actions">' +
         '<button class="small" ' + (soldOut ? 'disabled' : '') +
@@ -184,7 +278,8 @@ function renderComboMenu() {
       '<div class="dish-info">' +
       '<div class="dish-name"><span class="mode-badge combo">套餐</span>' + esc(c.name) + '</div>' +
       '<div class="dish-meta">含：' + esc(contains) + '；固定做法：' + esc(c.cooking_name || '无') + '</div>' +
-      '<div class="dish-price">' + money(c.price) + '</div>' +
+      '<div class="dish-price">' + specialPriceHtml(c.price, c.special_price, c.has_special) + '</div>' +
+      allergenTagsHtml(c.allergens) +
       '<div class="dish-stock">' + (soldOut ? '库存不足' : '可做 ' + c.max_qty + ' 份') + '</div>' +
       '<div class="dish-actions">' +
         '<button class="small" ' + (soldOut ? 'disabled' : '') +
@@ -201,7 +296,7 @@ function openFreeComboModal() {
   document.getElementById('modal-title').textContent = '自由组合';
   document.getElementById('modal-sub').innerHTML =
     '<div class="fixed-box">' + selectedDishes().map(d => esc(d.name)).join(' + ') +
-    '　小计 ' + money(comboBasePrice()) + '</div>';
+    '　小计 ' + money(comboBasePrice()) + '</div>' + allergenTagsHtml(freeAllergens(), 'margin-top:6px');
   const group = document.getElementById('modal-cooking-group');
   group.classList.remove('hidden');
   document.getElementById('modal-cooking-title').textContent = '做法（单选，可不加）';
@@ -217,9 +312,11 @@ function openRecipeModal(recipeId) {
   document.getElementById('modal-title').textContent = r.name;
   document.getElementById('modal-sub').innerHTML =
     '<div class="fixed-box">固定做法：' + esc(r.cooking_name || '无') + '　' +
-    money(r.price) + '（调料另计）</div>' +
+    (r.has_special ? '<span class="price-strike">' + money(r.price) + '</span> ' : '') +
+    money(r.has_special ? r.special_price : r.price) + '（调料另计）</div>' +
     '<div class="order-item-sub" style="margin-top:6px">含：' +
-    esc((r.items || []).map(it => it.dish_name + '×' + it.qty).join('、')) + '</div>';
+    esc((r.items || []).map(it => it.dish_name + '×' + it.qty).join('、')) + '</div>' +
+    allergenTagsHtml(r.allergens, 'margin-top:6px');
   document.getElementById('modal-cooking-group').classList.add('hidden');
   renderChips();
   document.getElementById('modal-qty').value = '1';
@@ -233,9 +330,11 @@ function openComboModal(comboId) {
   document.getElementById('modal-title').textContent = c.name;
   document.getElementById('modal-sub').innerHTML =
     '<div class="fixed-box">固定做法：' + esc(c.cooking_name || '无') + '　' +
-    money(c.price) + '（调料另计）</div>' +
+    (c.has_special ? '<span class="price-strike">' + money(c.price) + '</span> ' : '') +
+    money(c.has_special ? c.special_price : c.price) + '（调料另计）</div>' +
     '<div class="order-item-sub" style="margin-top:6px">含：' +
-    esc((c.items || []).map(it => it.dish_name + '×' + it.qty).join('、')) + '</div>';
+    esc((c.items || []).map(it => it.dish_name + '×' + it.qty).join('、')) + '</div>' +
+    allergenTagsHtml(c.allergens, 'margin-top:6px');
   document.getElementById('modal-cooking-group').classList.add('hidden');
   renderChips();
   document.getElementById('modal-qty').value = '1';
@@ -269,17 +368,21 @@ function renderModalPrice() {
   const m = state.modal;
   if (!m) return;
   let base;
+  let regularBase;
   let label;
   if (m.type === 'recipe') {
     const r = state.catalog.recipes.find(x => x.id === m.recipeId);
-    base = r ? r.price : 0;
+    base = r ? (r.has_special ? r.special_price : r.price) : 0;
+    regularBase = r ? r.price : 0;
     label = '菜谱价';
   } else if (m.type === 'combo') {
     const c = state.catalog.combos.find(x => x.id === m.comboId);
-    base = c ? c.price : 0;
+    base = c ? (c.has_special ? c.special_price : c.price) : 0;
+    regularBase = c ? c.price : 0;
     label = '套餐价';
   } else {
     base = comboBasePrice();
+    regularBase = comboRegularPrice();
     label = '菜品小计';
   }
   let extra = 0;
@@ -289,7 +392,11 @@ function renderModalPrice() {
     const c = state.catalog.condiments.find(x => x.id === id);
     if (c) extra += c.extra_price;
   });
+  const strikeLine = (regularBase + extra) !== (base + extra)
+    ? '<div class="order-item-sub">原价 ' + money(regularBase + extra) + '</div>'
+    : '';
   document.getElementById('modal-price').innerHTML =
+    strikeLine +
     label + ' ' + money(base) + (extra ? ' + 加价 ' + money(extra) : '') +
     ' ＝ 每份 <b>' + money(base + extra) + '</b>';
 }
@@ -311,12 +418,34 @@ function lineUnitPrice(m) {
   let base;
   if (m.type === 'recipe') {
     const r = state.catalog.recipes.find(x => x.id === m.recipeId);
+    base = r ? (r.has_special ? r.special_price : r.price) : 0;
+  } else if (m.type === 'combo') {
+    const c = state.catalog.combos.find(x => x.id === m.comboId);
+    base = c ? (c.has_special ? c.special_price : c.price) : 0;
+  } else {
+    base = comboBasePrice();
+    const ck = state.catalog.cookings.find(c => c.id === m.cookingId);
+    if (ck) base += ck.extra_price;
+  }
+  let extra = 0;
+  m.condIds.forEach(id => {
+    const c = state.catalog.condiments.find(x => x.id === id);
+    if (c) extra += c.extra_price;
+  });
+  return Math.round((base + extra) * 100) / 100;
+}
+
+/* Same as lineUnitPrice but at regular prices (for the strike-through display). */
+function lineRegularUnitPrice(m) {
+  let base;
+  if (m.type === 'recipe') {
+    const r = state.catalog.recipes.find(x => x.id === m.recipeId);
     base = r ? r.price : 0;
   } else if (m.type === 'combo') {
     const c = state.catalog.combos.find(x => x.id === m.comboId);
     base = c ? c.price : 0;
   } else {
-    base = comboBasePrice();
+    base = comboRegularPrice();
     const ck = state.catalog.cookings.find(c => c.id === m.cookingId);
     if (ck) base += ck.extra_price;
   }
@@ -407,9 +536,17 @@ function confirmAdd() {
     const base = m.type === 'recipe'
       ? (state.catalog.recipes.find(r => r.id === m.recipeId) || {}).name
       : selectedDishes().map(d => d.name).join(' + ');
+    const lineAllergens = m.type === 'recipe'
+      ? ((state.catalog.recipes.find(r => r.id === m.recipeId) || {}).allergens || [])
+      : m.type === 'combo'
+        ? ((state.catalog.combos.find(c => c.id === m.comboId) || {}).allergens || [])
+        : freeAllergens();
+    const regUnit = Math.round(lineRegularUnitPrice(m) * 100) / 100;
     state.basket.push({
       mode: m.type,
       title: base,
+      allergens: lineAllergens,
+      unit_price_regular: regUnit !== lineUnitPrice(m) ? regUnit : undefined,
       recipe_id: m.type === 'recipe' ? m.recipeId : undefined,
       dish_ids: m.type === 'free' ? selectedDishes().map(d => d.id) : undefined,
       cooking_id: m.type === 'free' ? (m.cookingId || null) : undefined,
@@ -431,6 +568,7 @@ function confirmAdd() {
 
 /* ---- basket ----------------------------------------------------------- */
 function renderBasket() {
+  renderCouponSection();
   const el = document.getElementById('basket');
   const countEl = document.getElementById('basket-count');
   const total = state.basket.reduce((s, b) => s + b.unit_price * b.qty, 0);
@@ -452,7 +590,13 @@ function renderBasket() {
     const desc = (b.condiment_names && b.condiment_names.length ? '调料：' + b.condiment_names.join('、') : '无调料');
     return '<div class="basket-item">' +
       '<div class="info"><div>' + badge + esc(b.title) + '</div>' +
-        '<div class="desc">' + esc(desc) + ' · ' + money(b.unit_price) + '/份</div></div>' +
+        '<div class="desc">' + esc(desc) +
+        (b.allergens && b.allergens.length
+          ? ' <span class="allergen-tags">' + b.allergens.map(a => '<span class="allergen-tag">含' + esc(a) + '</span>').join('') + '</span>'
+          : '') +
+        ' · ' + (b.unit_price_regular
+          ? '<span class="price-strike">' + money(b.unit_price_regular) + '</span> '
+          : '') + money(b.unit_price) + '/份</div></div>' +
       '<div class="qty">' +
         '<button class="ghost small" onclick="changeQty(\'' + b.key + '\',-1)">−</button>' +
         '<input value="' + b.qty + '" readonly>' +
@@ -467,16 +611,19 @@ function renderBasket() {
 /* Bottom fixed cart bar: count + total + checkout button. */
 function syncCartBar() {
   const total = state.basket.reduce((s, b) => s + b.unit_price * b.qty, 0);
+  const discount = basketDiscount();
+  const payable = Math.max(0, total - discount);
   const count = state.basket.reduce((s, b) => s + b.qty, 0);
   const badge = document.getElementById('cart-count-badge');
   const btn = document.getElementById('cart-checkout-btn');
   const label = document.getElementById('cart-btn-label');
-  document.getElementById('cart-total').textContent = money(total);
+  document.getElementById('cart-total').innerHTML =
+    (discount ? '<span class="price-strike">' + money(total) + '</span> ' : '') + money(payable);
   if (count > 0) {
     badge.textContent = String(count);
     badge.classList.remove('hidden');
     btn.disabled = false;
-    label.textContent = '去结算 ' + money(total);
+    label.textContent = '去结算 ' + money(payable);
   } else {
     badge.classList.add('hidden');
     btn.disabled = true;
@@ -486,6 +633,12 @@ function syncCartBar() {
 
 function showCheckout() {
   if (!state.basket.length) { toast('购物篮还是空的'); return; }
+  const ckTotal = state.basket.reduce((s, b) => s + b.unit_price * b.qty, 0);
+  const ckDiscount = basketDiscount();
+  document.getElementById('checkout-totals').innerHTML =
+    '<div class="order-line">小计：' + money(ckTotal) + '</div>' +
+    (ckDiscount ? '<div class="order-line">优惠券立减：<b class="price-special">' + money(ckDiscount) + '</b></div>' : '') +
+    '<div class="order-line">应付：<b class="price-special">' + money(Math.max(0, ckTotal - ckDiscount)) + '</b></div>';
   document.getElementById('checkout-section').classList.remove('hidden');
   document.getElementById('checkout-section').scrollIntoView({ behavior: 'smooth' });
 }
@@ -559,23 +712,29 @@ async function submitOrder() {
   const payload = {
     customer_name: name,
     customer_phone: phone,
-    table_no: document.getElementById('f-table').value.trim(),
+    table_no: state.tableNo || document.getElementById('f-table').value.trim(),
     pickup_time: document.getElementById('f-time').value.trim(),
     note: document.getElementById('f-note').value.trim(),
     items: items,
   };
+  if (state.coupon) payload.coupon_code = state.coupon.code;
   try {
     const res = await api('/api/order', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     document.getElementById('r-orderno').textContent = res.order_no;
-    document.getElementById('r-total').textContent = money(res.total);
+    const rPaid = res.discount ? res.total - res.discount : res.total;
+    document.getElementById('r-total').innerHTML =
+      (res.discount ? '<span class="price-strike">' + money(res.total) + '</span> ' : '') +
+      money(rPaid) +
+      (res.discount ? ' <small>（优惠券立减 ' + money(res.discount) + '）</small>' : '');
     document.getElementById('checkout-section').classList.add('hidden');
     document.getElementById('result-section').classList.remove('hidden');
     document.getElementById('result-section').scrollIntoView({ behavior: 'smooth' });
     state.basket = [];
     renderBasket();
+    clearCoupon();
     loadCatalog(); // refreshed stock
   } catch (e) {
     toast('下单失败：' + e.message);
@@ -630,9 +789,12 @@ async function queryOrder() {
       '<div class="order-card">' +
       '<h3>订单 ' + esc(r.order_no) + ' ' + statusBadge(r.status) + '</h3>' +
       '<div class="order-line">姓名：' + esc(r.customer_name) + '　电话：' + esc(r.customer_phone) + '</div>' +
-      '<div class="order-line">下单时间：' + esc(r.created_iso) + '</div>' +
+      '<div class="order-line">下单时间：' + esc(r.created_iso) +
+      (r.table_no ? '　桌号：' + esc(r.table_no) : '') +
+      (r.coupon_code ? '　券码：' + esc(r.coupon_code) : '') + '</div>' +
       renderOrderItems(r.items) +
-      '<div class="order-line"><b>总价：' + money(r.total) + '</b></div>' +
+      '<div class="order-line"><b>实付：' + money(r.total - (r.discount || 0)) +
+      ((r.discount || 0) ? ' <span class="price-strike">' + money(r.total) + '</span>（优惠券立减 ' + money(r.discount) + '）' : '') + '</b></div>' +
       (canCancel ? '<div class="status-actions"><button class="ghost small" onclick="cancelOrder()">取消订单（退库存）</button></div>' : '') +
       '</div>';
   } catch (e) {
@@ -655,5 +817,5 @@ async function cancelOrder() {
   }
 }
 
-loadCatalog();
+loadCatalog().then(detectTable);
 switchMode('free');

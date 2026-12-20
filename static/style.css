@@ -573,3 +573,73 @@ label.inline input { width: auto; margin: 0; min-height: auto; }
   .admin-tabs { gap: 4px; }
   .admin-tabs button { padding: 6px 8px; font-size: 12px; }
 }
+
+/* ---- fourth version: table banner + per-table open-order summary ---- */
+.table-banner {
+  margin: 6px auto 0; max-width: 420px;
+  background: var(--primary-soft); color: var(--primary-dark);
+  font-size: 14px; font-weight: 600;
+  padding: 8px 12px; border-radius: 10px; text-align: center;
+}
+.table-summary {
+  max-width: 420px; margin: 0 auto;
+  background: #f6f8fa; border: 1px solid #e3e6ea;
+  border-radius: 10px; padding: 10px 12px; font-size: 13px;
+}
+.table-summary-title { font-weight: 700; margin-bottom: 6px; color: #333; }
+.table-summary-row { padding: 4px 0; border-bottom: 1px dashed #e0e0e0; }
+.table-summary-row:last-child { border-bottom: none; }
+
+/* ---- fourth version: coupon UI ---- */
+.coupon-section {
+  max-width: 420px; margin: 10px auto 0;
+  background: #fff8f0; border: 1px solid #f0d9c0;
+  border-radius: 10px; padding: 10px 12px; font-size: 14px;
+}
+.coupon-hint { color: #8a5a2b; margin-bottom: 4px; }
+.coupon-available { margin-bottom: 8px; }
+.coupon-pill {
+  margin: 2px 4px 2px 0; cursor: pointer;
+  background: #fff; border: 1px solid #e6b887; color: #8a5a2b;
+}
+.coupon-form { display: flex; gap: 6px; align-items: center; }
+.coupon-form input {
+  flex: 1; min-width: 0;
+  padding: 7px 10px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px;
+}
+.coupon-result { margin-top: 8px; min-height: 20px; }
+.coupon-ok { color: #1e7d3a; font-weight: 600; }
+.coupon-err { color: #c0392b; font-weight: 600; }
+
+/* ---- fourth version: allergen tags + special prices ---- */
+.allergen-tags { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px; }
+.allergen-tag {
+  font-size: 11px; line-height: 1.5;
+  background: #fdecec; color: #c0392b;
+  border: 1px solid #f5c6c2; border-radius: 6px; padding: 0 6px;
+}
+.price-strike { color: #999; text-decoration: line-through; font-size: 0.72em; }
+.price-special { color: #c0392b; font-weight: 700; }
+
+/* ---- fourth version: checkout totals ---- */
+.checkout-totals {
+  background: #f6f8fa; border-radius: 10px; padding: 8px 12px;
+  margin-top: 10px; font-size: 14px;
+}
+.checkout-totals .order-line { margin: 2px 0; }
+
+/* ---- fourth version: new status badge colors ---- */
+.status-badge.待确认 { background: #fff8e1; color: #8a6d00; }
+.status-badge.已出餐 { background: #e3f2fd; color: #0056b3; }
+
+/* ---- fourth version: admin table QR cards ---- */
+.qr-row { align-items: flex-start; }
+.qr-box {
+  flex: 0 0 auto; background: #fff; border: 1px solid #e3e6ea;
+  border-radius: 8px; padding: 6px; line-height: 0;
+}
+.qr-box svg { width: 96px; height: 96px; display: block; }
+.qr-url {
+  word-break: break-all; font-size: 12px; color: #555;
+  max-width: 320px; margin-top: 2px;
+}

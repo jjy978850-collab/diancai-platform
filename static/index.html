@@ -10,6 +10,7 @@
   <header>
     <h1>扫码点菜</h1>
     <div class="sub">选菜 → 下单 → 扫码付款 → 等餐</div>
+    <div id="table-banner" class="table-banner hidden"></div>
   </header>
 
   <main>
@@ -45,6 +46,15 @@
     <section id="basket-section">
       <h2>购物篮 <span id="basket-count" class="pill">0</span></h2>
       <div id="basket"><div class="empty">还没选菜</div></div>
+      <div id="coupon-section" class="coupon-section hidden">
+        <div class="coupon-available" id="coupon-available"></div>
+        <div class="coupon-form">
+          <input id="f-coupon" placeholder="优惠券码（选填）" maxlength="20">
+          <button class="ghost small" onclick="applyCoupon()">使用</button>
+          <button class="ghost small" id="coupon-clear-btn" onclick="clearCoupon()">取消</button>
+        </div>
+        <div id="coupon-result" class="coupon-result"></div>
+      </div>
     </section>
 
     <section id="checkout-section" class="hidden">
@@ -54,6 +64,7 @@
       <label class="field">桌号（选填）<input id="f-table" placeholder="如：3 号桌"></label>
       <label class="field">取餐时间（选填）<input id="f-time" placeholder="如：12:30"></label>
       <label class="field">备注（选填）<textarea id="f-note" rows="2" placeholder="口味、忌口等"></textarea></label>
+      <div id="checkout-totals" class="checkout-totals"></div>
       <div style="display:flex;gap:10px">
         <button style="flex:1" onclick="submitOrder()">确认下单</button>
         <button class="ghost" style="flex:1" onclick="hideCheckout()">返回</button>

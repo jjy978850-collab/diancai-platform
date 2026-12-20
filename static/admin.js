@@ -4,13 +4,17 @@ const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const ALLOWED_EXTS = ['.png', '.jpg', '.jpeg', '.webp'];
 const TRANSITIONS = {
   '待付款': ['已付款', '已取消'],
-  '已付款': ['制作中', '已取消'],
-  '制作中': ['已完成'],
+  '已付款': ['待确认', '已取消'],
+  '待确认': ['制作中', '已取消'],
+  '制作中': ['已出餐', '已完成'],
+  '已出餐': ['已完成'],
   '已完成': [],
   '已取消': [],
 };
 
-let catalogCache = { dishes: [], cookings: [], condiments: [], recipes: [] };
+let catalogCache = { dishes: [], cookings: [], condiments: [], recipes: [], combos: [], tables: [], coupons: [] };
+let cachedOrders = [];
+let lastNewIds = [];
 let catalogTable = 'dishes';
 let editingId = null;
 let editingDishImage = null; // path string or null
@@ -174,6 +178,8 @@ function switchTab(tab) {
   document.getElementById('tab-catalog').classList.toggle('hidden', !['dishes', 'cookings', 'condiments'].includes(tab));
   document.getElementById('tab-recipes').classList.toggle('hidden', tab !== 'recipes');
   document.getElementById('tab-combos').classList.toggle('hidden', tab !== 'combos');
+  document.getElementById('tab-tables').classList.toggle('hidden', tab !== 'tables');
+  document.getElementById('tab-coupons').classList.toggle('hidden', tab !== 'coupons');
   document.getElementById('tab-orders').classList.toggle('hidden', tab !== 'orders');
   document.getElementById('tab-manual').classList.toggle('hidden', tab !== 'manual');
   if (['dishes', 'cookings', 'condiments'].includes(tab)) {
@@ -185,6 +191,10 @@ function switchTab(tab) {
     loadRecipesAdmin(true);
   } else if (tab === 'combos') {
     loadCombosAdmin(true);
+  } else if (tab === 'tables') {
+    loadTablesAdmin();
+  } else if (tab === 'coupons') {
+    loadCouponsAdmin();
   } else if (tab === 'orders') {
     refreshOrders(false);
   } else if (tab === 'manual') {
@@ -199,6 +209,8 @@ function renderCatalogForm() {
     ? '<label class="field">名称<input id="cf-name"></label>' +
       '<label class="field">价格<input id="cf-price" type="number" step="0.01" min="0"></label>' +
       '<label class="field">库存<input id="cf-stock" type="number" min="0"></label>' +
+      '<label class="field">特价（选填，0/留空 = 不启用）<input id="cf-special" type="number" step="0.01" min="0"></label>' +
+      '<label class="field">过敏原/备注标签（逗号分隔，选填）<input id="cf-allergens" placeholder="如：花生,辣"></label>' +
       '<div class="field full"><div>参考图（可选，png/jpg/webp，≤5MB）</div>' +
         '<div class="upload-box">' +
           '<div id="cf-img-preview" class="upload-preview-placeholder">无图</div>' +
@@ -254,6 +266,10 @@ function editCatalogItem(id) {
     if (catalogTable === 'dishes') {
       document.getElementById('cf-price').value = row.price;
       document.getElementById('cf-stock').value = row.stock;
+      const spInp = document.getElementById('cf-special');
+      if (spInp) spInp.value = row.special_price ? row.special_price : '';
+      const alInp = document.getElementById('cf-allergens');
+      if (alInp) alInp.value = (row.allergens || []).join(',');
       editingDishImage = row.image_path || null;
       renderUploadPreview('dish', editingDishImage);
     } else {
@@ -271,6 +287,10 @@ async function saveCatalogItem() {
     body.price = parseFloat(document.getElementById('cf-price').value);
     body.stock = parseInt(document.getElementById('cf-stock').value, 10);
     if (isNaN(body.price) || isNaN(body.stock)) { toast('价格和库存必须是数字'); return; }
+    const spVal = document.getElementById('cf-special').value;
+    if (spVal) body.special_price = parseFloat(spVal);
+    const alVal = document.getElementById('cf-allergens').value.trim();
+    if (alVal) body.allergens = alVal;
     body.image_path = editingDishImage || '';
   } else {
     body.extra_price = parseFloat(document.getElementById('cf-extra').value);
@@ -396,6 +416,10 @@ async function editRecipe(id) {
   editingRecipeImage = r.image_path || null;
   document.getElementById('rf-name').value = r.name;
   document.getElementById('rf-price').value = r.price;
+  const rsp = document.getElementById('rf-special');
+  if (rsp) rsp.value = r.special_price ? r.special_price : '';
+  const ral = document.getElementById('rf-allergens');
+  if (ral) ral.value = (r.allergens || []).join(',');
   document.getElementById('rf-active').checked = !!r.is_active;
   fillRecipeCookingSelect(r.cooking_id || '');
   const itemsEl = document.getElementById('rf-items');
@@ -422,12 +446,16 @@ async function saveRecipe() {
   if (!items.length) { toast('请至少添加一个包含的菜品'); return; }
   if (items.some(it => isNaN(it.qty) || it.qty < 1)) { toast('菜品数量必须大于 0'); return; }
 
+  const rspVal = document.getElementById('rf-special').value;
+  const ralVal = document.getElementById('rf-allergens').value.trim();
   const body = {
     name: name,
     price: price,
     cooking_id: cookingVal ? parseInt(cookingVal, 10) : null,
     is_active: isActive,
     image_path: editingRecipeImage || '',
+    special_price: rspVal ? parseFloat(rspVal) : null,
+    allergens: ralVal ? ralVal : null,
     items: items,
   };
   if (editingRecipeId !== null) body.id = editingRecipeId;
@@ -571,6 +599,10 @@ async function editCombo(id) {
   editingComboImage = c.image_path || null;
   document.getElementById('cf-combo-name').value = c.name;
   document.getElementById('cf-combo-price').value = c.price;
+  const csp = document.getElementById('cf-combo-special');
+  if (csp) csp.value = c.special_price ? c.special_price : '';
+  const cal = document.getElementById('cf-combo-allergens');
+  if (cal) cal.value = (c.allergens || []).join(',');
   document.getElementById('cf-combo-active').checked = !!c.is_active;
   fillComboCookingSelect(c.cooking_id || '');
   const itemsEl = document.getElementById('cf-combo-items');
@@ -597,12 +629,16 @@ async function saveCombo() {
   if (!items.length) { toast('请至少添加一个包含的菜品'); return; }
   if (items.some(it => isNaN(it.qty) || it.qty < 1)) { toast('菜品数量必须大于 0'); return; }
 
+  const cspVal = document.getElementById('cf-combo-special').value;
+  const calVal = document.getElementById('cf-combo-allergens').value.trim();
   const body = {
     name: name,
     price: price,
     cooking_id: cookingVal ? parseInt(cookingVal, 10) : null,
     is_active: isActive,
     image_path: editingComboImage || '',
+    special_price: cspVal ? parseFloat(cspVal) : null,
+    allergens: calVal ? calVal : null,
     items: items,
   };
   if (editingComboId !== null) body.id = editingComboId;
@@ -719,7 +755,9 @@ async function refreshOrders(allowSound) {
     const newIds = prev === null ? [] : orders.filter(o => o.id > prev).map(o => o.id);
     if (allowSound && newIds.length) beep();
     lastMaxId = maxId;
-    renderOrders(orders, newIds);
+    cachedOrders = orders;
+    lastNewIds = newIds;
+    renderFilteredOrders();
   } catch (e) {
     if (lastMaxId === null) {
       document.getElementById('orders-list').innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
@@ -732,6 +770,9 @@ function renderOrders(orders, newIds) {
   el.innerHTML = orders.map(o => {
     const lines = (o.items || []).map(renderOrderItemDetail).join('');
     const next = TRANSITIONS[o.status] || [];
+    const advanceBtn = next.length
+      ? '<button class="primary small" onclick="advanceStatus(\'' + esc(o.order_no) + '\')">推进</button>'
+      : '';
     const actions = next.map(s =>
       '<button class="small ' + (s === '已取消' ? 'ghost' : '') +
       '" onclick="setStatus(\'' + esc(o.order_no) + '\',\'' + s + '\')">' + s + '</button>').join('');
@@ -742,9 +783,10 @@ function renderOrders(orders, newIds) {
       (o.table_no ? ' · ' + esc(o.table_no) : '') + '</div>' +
       '<div class="order-line">' + esc(o.created_iso) + '</div>' +
       lines +
-      '<div class="order-line" style="margin-top:6px"><b>总价：' + money(o.total) + '</b></div>' +
+      '<div class="order-line" style="margin-top:6px"><b>总价：' + money(o.total) + '</b>' +
+      (o.discount ? '<span> 优惠券 -' + money(o.discount) + (o.coupon_code ? '（' + esc(o.coupon_code) + '）' : '') + '</span>' : '') + '</div>' +
       (o.note ? '<div class="order-line">备注：' + esc(o.note) + '</div>' : '') +
-      (actions ? '<div class="status-actions">' + actions + '</div>' : '') +
+      '<div class="status-actions">' + advanceBtn + actions + '</div>' +
       '</div>';
   }).join('');
 }
@@ -859,6 +901,195 @@ async function submitManual() {
     document.getElementById('m-note').value = '';
     loadManualSelects();
   } catch (e) { toast('添加失败：' + e.message); }
+}
+
+
+/* ---- fourth version: table QR / coupons / kitchen advance / table filter ---- */
+
+async function loadTablesAdmin() {
+  try {
+    const res = await adminFetch('/api/admin/tables');
+    renderTablesList(res.tables || []);
+  } catch (e) {
+    document.getElementById('tables-list').innerHTML =
+      '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+  }
+}
+function renderTablesList(tables) {
+  const el = document.getElementById('tables-list');
+  if (!tables.length) { el.innerHTML = '<div class="empty">暂无桌号</div>'; return; }
+  el.innerHTML = tables.map(t =>
+    '<div class="row qr-row">' +
+      '<div class="qr-box">' + t.qr_svg + '</div>' +
+      '<div class="grow">' +
+        '<div><b>' + esc(t.no) + ' 号桌</b>' +
+        (t.label ? ' <span class="pill">' + esc(t.label) + '</span>' : '') + '</div>' +
+        '<div class="order-item-sub qr-url" title="' + esc(t.url) + '">' + esc(t.url) + '</div>' +
+        '<div class="order-item-sub">顾客扫码自动带桌号，同一桌可多次加单</div>' +
+        '<div class="actions" style="margin-top:8px">' +
+          '<button class="ghost small" onclick="renameTable(' + t.id + ',\'' + esc(t.no) + '\')">改名</button>' +
+          '<button class="ghost small" onclick="deleteTable(' + t.id + ')">删</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>'
+  ).join('');
+}
+async function addTable() {
+  const no = document.getElementById('t-new-no').value.trim();
+  const label = document.getElementById('t-new-label').value.trim();
+  if (!no) { toast('请填写桌号'); return; }
+  try {
+    await adminFetch('/api/admin/table/save', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: { no: no, label: label },
+    });
+    document.getElementById('t-new-no').value = '';
+    document.getElementById('t-new-label').value = '';
+    toast('桌号已添加，二维码已生成');
+    loadTablesAdmin();
+  } catch (e) { toast('添加失败：' + e.message); }
+}
+function renameTable(id, currentNo) {
+  const no = prompt('修改桌号（当前：' + currentNo + '）：', currentNo);
+  if (!no || no === currentNo) return;
+  adminFetch('/api/admin/table/save', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: { id: id, no: no.trim(), label: null },
+  }).then(() => { toast('桌号已更新，链接变化，请重新打印二维码'); loadTablesAdmin(); })
+   .catch(e => toast('修改失败：' + e.message));
+}
+async function deleteTable(id) {
+  if (!confirm('确定删除该桌号？历史订单不受影响。')) return;
+  try {
+    await adminFetch('/api/admin/table/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: { id: id },
+    });
+    toast('已删除');
+    loadTablesAdmin();
+  } catch (e) { toast('删除失败：' + e.message); }
+}
+async function renderTableSummary() {
+  const no = document.getElementById('t-summary-no').value.trim();
+  const box = document.getElementById('t-summary');
+  if (!no) { box.innerHTML = ''; return; }
+  try {
+    const data = await adminFetch('/api/admin/table-orders?table=' + encodeURIComponent(no));
+    const orders = data.orders || [];
+    let html = '<div class="table-summary" style="margin-top:8px">' +
+      '<div class="table-summary-title">' + esc(no) + ' 号桌未结订单：' + orders.length +
+      ' 单，合计 ' + money(data.total) + '</div>';
+    if (!orders.length) html += '<div class="empty">暂无未结订单</div>';
+    orders.forEach(o => {
+      html += '<div class="table-summary-row">订单 ' + esc(o.order_no) +
+        ' <span class="status-badge ' + esc(o.status) + '">' + esc(o.status) + '</span> ' +
+        '<b>' + money((o.total || 0) - (o.discount || 0)) + '</b></div>';
+    });
+    html += '</div>';
+    box.innerHTML = html;
+  } catch (e) { box.innerHTML = '<div class="empty">查询失败：' + esc(e.message) + '</div>'; }
+}
+
+async function loadCouponsAdmin() {
+  try {
+    const data = await adminFetch('/api/admin/catalog');
+    renderCouponsList(data.coupons || []);
+  } catch (e) {
+    document.getElementById('coupons-list').innerHTML =
+      '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+  }
+}
+function renderCouponsList(coupons) {
+  const el = document.getElementById('coupons-list');
+  if (!coupons.length) { el.innerHTML = '<div class="empty">暂无优惠券</div>'; return; }
+  el.innerHTML = coupons.map(c => {
+    const tag = c.used
+      ? '<span class="pill" style="background:#f8d7da;color:#721c24">已使用（' + esc(c.used_by_order_no || '-') + '）</span>'
+      : c.is_enabled
+        ? '<span class="mode-badge recipe">可用</span>'
+        : '<span class="mode-badge inactive">已停用</span>';
+    const desc = c.type === 'fixed' ? '立减 ' + money(c.value) : '全场减 ' + c.value + '%';
+    const until = c.valid_until ? new Date(c.valid_until * 1000).toLocaleString() : '长期有效';
+    const btns = c.used ? '' :
+      '<button class="ghost small" onclick="toggleCoupon(' + c.id + ',' + (c.is_enabled ? 0 : 1) + ')">' +
+      (c.is_enabled ? '停用' : '启用') + '</button>' +
+      '<button class="ghost small" onclick="deleteCoupon(' + c.id + ')">删</button>';
+    return '<div class="row">' +
+      '<div class="grow"><b>' + esc(c.code) + '</b> ' + tag +
+      ' <span class="pill">' + desc + '</span> <span class="order-item-sub">有效期：' + until + '</span></div>' +
+      '<div class="actions">' + btns + '</div>' +
+    '</div>';
+  }).join('');
+}
+async function createCoupon() {
+  const code = document.getElementById('c-new-code').value.trim().toUpperCase();
+  const type = document.getElementById('c-new-type').value;
+  const value = parseFloat(document.getElementById('c-new-value').value);
+  const untilStr = document.getElementById('c-new-until').value.trim();
+  if (!code) { toast('请填写券码'); return; }
+  if (isNaN(value) || value <= 0) { toast('优惠值必须是大于 0 的数字'); return; }
+  let validUntil = null;
+  if (untilStr) {
+    if (/^\d+$/.test(untilStr)) {
+      validUntil = Number(untilStr);
+    } else {
+      const parsed = Date.parse(untilStr);
+      if (isNaN(parsed)) { toast('有效期格式无效（如 2026-01-31 23:59 或 Unix 秒）'); return; }
+      validUntil = Math.floor(parsed / 1000);
+    }
+  }
+  try {
+    await adminFetch('/api/admin/coupon/save', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: { code: code, type: type, value: value, valid_until: validUntil },
+    });
+    document.getElementById('c-new-code').value = '';
+    document.getElementById('c-new-value').value = '';
+    document.getElementById('c-new-until').value = '';
+    toast('优惠券已创建');
+    loadCouponsAdmin();
+  } catch (e) { toast('创建失败：' + e.message); }
+}
+async function toggleCoupon(id, enabled) {
+  try {
+    await adminFetch('/api/admin/coupon/save', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: { id: id, is_enabled: enabled },
+    });
+    toast(enabled ? '已启用' : '已停用');
+    loadCouponsAdmin();
+  } catch (e) { toast('操作失败：' + e.message); }
+}
+async function deleteCoupon(id) {
+  if (!confirm('确定删除该优惠券？')) return;
+  try {
+    await adminFetch('/api/admin/coupon/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: { id: id },
+    });
+    toast('已删除');
+    loadCouponsAdmin();
+  } catch (e) { toast('删除失败：' + e.message); }
+}
+
+async function advanceStatus(orderNo) {
+  try {
+    await adminFetch('/api/admin/advance', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: { order_no: orderNo },
+    });
+    toast('已推进到下一状态');
+    refreshOrders(false);
+  } catch (e) { toast('推进失败：' + e.message); }
+}
+
+function renderFilteredOrders() {
+  const filterEl = document.getElementById('orders-table-filter');
+  const q = (filterEl && filterEl.value || '').trim().toLowerCase();
+  const rows = q
+    ? cachedOrders.filter(o => String(o.table_no || '').toLowerCase().includes(q))
+    : cachedOrders;
+  renderOrders(rows, lastNewIds || []);
 }
 
 /* ---- boot ------------------------------------------------------------- */

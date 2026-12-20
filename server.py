@@ -41,6 +41,14 @@ ROUTES = {
     ("GET", "/api/admin/orders"): api.admin_orders,
     ("POST", "/api/admin/status"): api.admin_set_status,
     ("POST", "/api/admin/add-order"): api.admin_add_order,
+    # Fourth version: per-table numbers + QR codes, coupons, kitchen advance.
+    ("POST", "/api/admin/table/save"): api.admin_table_save,
+    ("POST", "/api/admin/table/delete"): api.admin_table_delete,
+    ("GET", "/api/admin/tables"): api.admin_tables,
+    ("GET", "/api/admin/table-orders"): api.table_orders,
+    ("POST", "/api/admin/coupon/save"): api.admin_coupon_save,
+    ("POST", "/api/admin/coupon/delete"): api.admin_coupon_delete,
+    ("POST", "/api/admin/advance"): api.admin_advance_status,
 }
 
 STATIC_PAGES = {
@@ -63,7 +71,7 @@ def _local_ip():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Diancai/2.0"
+    server_version = "Diancai/4.0"
 
     # ---- response helpers ------------------------------------------------
     def _send_bytes(self, status, raw, content_type):
@@ -167,7 +175,7 @@ def main():
     ip = _local_ip()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print("=" * 48)
-    print("  扫码点菜服务已启动 v3 (Python 标准库, 零依赖)")
+    print("  扫码点菜服务已启动 v4 (Python 标准库, 零依赖)")
     print("  顾客端: http://127.0.0.1:%d/" % PORT)
     print("  顾客端(局域网): http://%s:%d/" % (ip, PORT))
     print("  后台端: http://%s:%d/admin" % (ip, PORT))

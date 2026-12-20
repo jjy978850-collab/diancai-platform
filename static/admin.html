@@ -26,6 +26,8 @@
         <button data-tab="condiments" onclick="switchTab('condiments')">调料</button>
         <button data-tab="recipes" onclick="switchTab('recipes')">菜谱</button>
         <button data-tab="combos" onclick="switchTab('combos')">套餐</button>
+        <button data-tab="tables" onclick="switchTab('tables')">桌码</button>
+        <button data-tab="coupons" onclick="switchTab('coupons')">优惠券</button>
         <button data-tab="orders" onclick="switchTab('orders')">订单</button>
         <button data-tab="manual" onclick="switchTab('manual')">手动加单</button>
         <button class="ghost" onclick="logout()">退出</button>
@@ -49,6 +51,8 @@
         <div class="form-grid">
           <label class="field">菜谱名称<input id="rf-name" placeholder="如：排骨能量套餐"></label>
           <label class="field">定价（元）<input id="rf-price" type="number" step="0.01" min="0" placeholder="0.00"></label>
+          <label class="field">特价（选填，0/留空 = 不启用）<input id="rf-special" type="number" step="0.01" min="0" placeholder="0.00"></label>
+          <label class="field">过敏原/备注（逗号分隔）<input id="rf-allergens" placeholder="如：鱼,辣"></label>
           <label class="field">固定做法（可选）
             <select id="rf-cooking"></select>
           </label>
@@ -83,6 +87,8 @@
         <div class="form-grid">
           <label class="field">套餐名称<input id="cf-combo-name" placeholder="如：招牌双人套餐"></label>
           <label class="field">套餐价（元）<input id="cf-combo-price" type="number" step="0.01" min="0" placeholder="0.00"></label>
+          <label class="field">特价（选填，0/留空 = 不启用）<input id="cf-combo-special" type="number" step="0.01" min="0" placeholder="0.00"></label>
+          <label class="field">过敏原/备注（逗号分隔）<input id="cf-combo-allergens" placeholder="如：虾"></label>
           <label class="field">默认做法（可选）
             <select id="cf-combo-cooking"></select>
           </label>
@@ -110,9 +116,45 @@
         </div>
       </section>
 
+      <section id="tab-tables" class="hidden">
+        <h2>桌号与二维码</h2>
+        <p class="empty">每桌一个固定链接（带桌号参数），二维码在本地生成，顾客扫码自动带桌号、无需手填；同一桌可多次加单，后台可按桌查看该桌未结订单汇总。</p>
+        <div id="tables-list"><div class="empty">加载中…</div></div>
+        <h3 style="margin-top:16px">新增 / 删除桌号</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="t-new-no" placeholder="桌号，如：8" style="width:90px">
+          <input id="t-new-label" placeholder="备注（选填）" style="width:140px">
+          <button class="ghost" onclick="addTable()">添加</button>
+        </div>
+        <h3 style="margin-top:16px">按桌查看未结订单 <input id="t-summary-no" placeholder="桌号" style="width:80px"> <button class="ghost small" onclick="renderTableSummary()">查看</button></h3>
+        <div id="t-summary"></div>
+      </section>
+
+      <section id="tab-coupons" class="hidden">
+        <h2>优惠券管理</h2>
+        <p class="empty">满减券（立减金额）或折扣券（如 15 = 全场减 15%）。每张默认一次性使用；可停用/启用、可设有效期。</p>
+        <div id="coupons-list"><div class="empty">加载中…</div></div>
+        <h3 style="margin-top:16px">新建优惠券</h3>
+        <div class="form-grid">
+          <label class="field">券码<input id="c-new-code" placeholder="如：vip85"></label>
+          <label class="field">类型
+            <select id="c-new-type">
+              <option value="fixed">满减（立减元）</option>
+              <option value="percent">折扣（减百分比）</option>
+            </select>
+          </label>
+          <label class="field">优惠值<input id="c-new-value" type="number" step="0.01" min="0.01" placeholder="如：10 或 15"></label>
+          <label class="field">有效期（选填）<input id="c-new-until" placeholder="如：2026-01-31 23:59，留空 = 长期有效"></label>
+        </div>
+        <button class="ghost" style="margin-top:8px" onclick="createCoupon()">创建优惠券</button>
+      </section>
+
       <section id="tab-orders" class="hidden">
         <h2>订单列表 <button class="ghost small" onclick="refreshOrders(false)">刷新</button></h2>
-        <p class="empty">每 4 秒自动刷新；有新订单会响铃并高亮。</p>
+        <p class="empty">每 4 秒自动刷新；有新订单会响铃并高亮。状态流：待付款 → 已付款 → 待确认 → 制作中 → 已出餐 → 已完成，「推进」一键推进一步。</p>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <input id="orders-table-filter" placeholder="按桌号筛选（选填）" style="width:160px" oninput="renderFilteredOrders()">
+        </div>
         <div id="orders-list"></div>
       </section>
 
