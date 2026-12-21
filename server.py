@@ -2,12 +2,17 @@
 """Entry point for the scan-to-order platform.
 
 Thin HTTP transport: routes requests to api.py handlers and serves the static
-frontend. Uses only the Python standard library. Run with: python server.py
+frontend.  Uses only the Python standard library.  Run with: python server.py
+
+Handlers may return:
+  (status_code, dict)                     → JSON response
+  (status_code, bytes, content_type_str)  → raw bytes response (CSV / file)
 """
 import json
 import mimetypes
 import os
 import socket
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -20,35 +25,54 @@ HOST = "0.0.0.0"
 PORT = 8080
 MAX_BODY_BYTES = 12 * 1024 * 1024  # accommodates 5MB image as base64 JSON
 
-# Ensure webp MIME type is registered on platforms where it may be absent.
 mimetypes.add_type("image/webp", ".webp")
 
-# (HTTP method, path) -> handler(params, body) -> (status_code, dict)
 ROUTES = {
+    # ---- public ----
     ("GET", "/api/catalog"): api.catalog,
+    ("GET", "/api/shop-status"): api.shop_status,
     ("POST", "/api/order"): api.place_order,
     ("GET", "/api/order"): api.query_order,
     ("POST", "/api/order/cancel"): api.cancel_order,
+    # ---- admin auth ----
     ("POST", "/api/admin/login"): api.admin_login,
+    # ---- admin catalog ----
     ("GET", "/api/admin/catalog"): api.admin_catalog,
     ("POST", "/api/admin/upload"): api.admin_upload_image,
     ("POST", "/api/admin/save"): api.admin_save_item,
     ("POST", "/api/admin/delete"): api.admin_delete_item,
+    # ---- admin recipes / combos ----
     ("POST", "/api/admin/recipe/save"): api.admin_save_recipe,
     ("POST", "/api/admin/recipe/delete"): api.admin_delete_recipe,
     ("POST", "/api/admin/combo/save"): api.admin_save_combo,
     ("POST", "/api/admin/combo/delete"): api.admin_delete_combo,
+    # ---- admin orders ----
     ("GET", "/api/admin/orders"): api.admin_orders,
     ("POST", "/api/admin/status"): api.admin_set_status,
     ("POST", "/api/admin/add-order"): api.admin_add_order,
-    # Fourth version: per-table numbers + QR codes, coupons, kitchen advance.
+    ("POST", "/api/admin/advance"): api.admin_advance_status,
+    # ---- admin tables ----
     ("POST", "/api/admin/table/save"): api.admin_table_save,
     ("POST", "/api/admin/table/delete"): api.admin_table_delete,
     ("GET", "/api/admin/tables"): api.admin_tables,
     ("GET", "/api/admin/table-orders"): api.table_orders,
+    # ---- admin coupons ----
     ("POST", "/api/admin/coupon/save"): api.admin_coupon_save,
     ("POST", "/api/admin/coupon/delete"): api.admin_coupon_delete,
-    ("POST", "/api/admin/advance"): api.admin_advance_status,
+    # ---- v5: shop settings ----
+    ("GET", "/api/admin/shop-status"): api.admin_shop_status,
+    ("POST", "/api/admin/shop/save"): api.admin_shop_save,
+    # ---- v5: categories ----
+    ("POST", "/api/admin/category/save"): api.admin_category_save,
+    ("POST", "/api/admin/category/delete"): api.admin_category_delete,
+    # ---- v5: low stock ----
+    ("GET", "/api/admin/low-stock"): api.admin_low_stock,
+    # ---- v5: report ----
+    ("GET", "/api/admin/report"): api.admin_report,
+    ("GET", "/api/admin/report/csv"): api.admin_report_csv,
+    # ---- v5: backup ----
+    ("GET", "/api/admin/backup/download"): api.admin_backup_download,
+    ("POST", "/api/admin/backup/restore"): api.admin_backup_restore,
 }
 
 STATIC_PAGES = {
@@ -59,7 +83,6 @@ STATIC_PAGES = {
 
 
 def _local_ip():
-    """Best-effort detection of the LAN IP for the startup banner."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("8.8.8.8", 80))
@@ -71,14 +94,16 @@ def _local_ip():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Diancai/4.0"
+    server_version = "Diancai/5.0"
 
-    # ---- response helpers ------------------------------------------------
-    def _send_bytes(self, status, raw, content_type):
+    def _send_bytes(self, status, raw, content_type, extra_headers=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -89,14 +114,11 @@ class Handler(BaseHTTPRequestHandler):
     def _send_404(self):
         self._send_json(404, {"error": "未找到资源"})
 
-    # ---- request dispatch ------------------------------------------------
     def _handle(self, method):
         parts = urllib.parse.urlsplit(self.path)
         path = parts.path
         params = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
 
-        # Query params are merged into body so admin GET endpoints can receive
-        # the password via the query string (no request body on GET).
         body = dict(params)
         if method == "POST":
             try:
@@ -120,12 +142,28 @@ class Handler(BaseHTTPRequestHandler):
         handler = ROUTES.get((method, path))
         if handler is not None:
             try:
-                status, data = handler(params, body)
+                result = handler(params, body)
             except api.ApiError as exc:
-                status, data = api._err_handler(params, body, exc)
-            except Exception as exc:  # keep the server alive on unexpected errors
-                status, data = 500, {"error": "服务器内部错误: %s" % exc}
-            self._send_json(status, data)
+                result = api._err_handler(params, body, exc)
+            except Exception as exc:
+                result = (500, {"error": "服务器内部错误: %s" % exc})
+
+            # Support (status, dict) or (status, bytes, content_type)
+            if len(result) == 3:
+                status, data, content_type = result
+                # Build Content-Disposition for file downloads
+                extra = {}
+                if content_type == "application/octet-stream":
+                    fname = "diancai_backup_%s.db" % time.strftime("%Y%m%d_%H%M%S")
+                    extra["Content-Disposition"] = "attachment; filename=\"%s\"" % fname
+                elif content_type.startswith("text/csv"):
+                    date_part = params.get("date") or time.strftime("%Y%m%d")
+                    date_part = date_part.replace("-", "")
+                    extra["Content-Disposition"] = "attachment; filename=\"orders_%s.csv\"" % date_part
+                self._send_bytes(status, data, content_type, extra)
+            else:
+                status, data = result
+                self._send_json(status, data)
             return
 
         if method == "GET":
@@ -165,7 +203,6 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("POST")
 
     def log_message(self, fmt, *args):
-        # Keep console output focused on the startup banner.
         pass
 
 
@@ -175,7 +212,7 @@ def main():
     ip = _local_ip()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print("=" * 48)
-    print("  扫码点菜服务已启动 v4 (Python 标准库, 零依赖)")
+    print("  扫码点菜服务已启动 v5 (Python 标准库, 零依赖)")
     print("  顾客端: http://127.0.0.1:%d/" % PORT)
     print("  顾客端(局域网): http://%s:%d/" % (ip, PORT))
     print("  后台端: http://%s:%d/admin" % (ip, PORT))

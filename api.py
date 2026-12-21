@@ -1,30 +1,34 @@
 # -*- coding: utf-8 -*-
-"""HTTP API handlers. Every handler receives (params, body) and returns an
-HTTP-style tuple (status_code, json_dict). Kept free of http.server details
-so server.py stays a thin transport.
+"""HTTP API handlers. Every handler receives (params, body) and returns either
+(status_code, json_dict) or (status_code, bytes, content_type) for raw downloads.
 
-Second-version additions: reference-image upload for dishes and recipes,
-recipe CRUD (fixed dish combination + fixed cooking style + fixed price),
-dual-mode order lines (free combinations / recipe), and richer order detail.
+Fifth-version additions:
+- shop_status / admin_shop_save (business hours toggle)
+- category CRUD
+- admin_report / admin_report_csv (daily report + CSV export)
+- admin_low_stock (low stock warning)
+- admin_backup_download / admin_backup_restore (DB backup)
+- Receipt printing is pure-JS (no backend needed)
 """
 import base64
+import csv
+import io
 import json
 import os
 import re
+import shutil
 import time
 import uuid
 
 import db
 
-# Default admin password. Change this (or ask for a new one) — see README.
 ADMIN_PASSWORD = "admin123"
 
-# Image upload limits: png / jpg / webp only, up to 5 MB.
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_SIGNATURES = [
     (b"\x89PNG\r\n\x1a\n", "png"),
     (b"\xff\xd8\xff", "jpg"),
-    (b"RIFF", "webp"),  # confirmed by the WEBP chunk at offset 8
+    (b"RIFF", "webp"),
 ]
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 UPLOADS_DIR = os.path.join(STATIC_DIR, "uploads")
@@ -46,18 +50,12 @@ def _err_handler(params, body, exc):
 
 
 def ensure_upload_dir():
-    """Create static/uploads if missing. Called at server start."""
     os.makedirs(UPLOADS_DIR, exist_ok=True)
 
 
 # ---------------------------------------------------------------- catalog ---
 
 def _recipes(conn):
-    """Return recipe rows, each with its dishes, cooking name and max qty.
-
-    ``max_qty`` is how many copies of the recipe the current stock supports
-    (the limiting dish) — used to grey out recipes on the frontend.
-    """
     recipes = []
     for r in conn.execute("SELECT * FROM recipes ORDER BY id"):
         r = dict(r)
@@ -84,7 +82,6 @@ def _recipes(conn):
             if max_qty is None or avail < max_qty:
                 max_qty = avail
         r["max_qty"] = max_qty if max_qty is not None else 0
-        # Fourth version: allergen tags + special (promotion) price.
         r["allergens"] = db.parse_allergens(r["allergens"])
         r["special_price"] = r["special_price"] or 0
         r["has_special"] = r["special_price"] > 0
@@ -93,7 +90,6 @@ def _recipes(conn):
 
 
 def _combos(conn):
-    """Return combo rows, each with its dishes, cooking name and max qty."""
     combos = []
     for c in conn.execute("SELECT * FROM combos ORDER BY id"):
         c = dict(c)
@@ -120,7 +116,6 @@ def _combos(conn):
             if max_qty is None or avail < max_qty:
                 max_qty = avail
         c["max_qty"] = max_qty if max_qty is not None else 0
-        # Fourth version: allergen tags + special (promotion) price.
         c["allergens"] = db.parse_allergens(c["allergens"])
         c["special_price"] = c["special_price"] or 0
         c["has_special"] = c["special_price"] > 0
@@ -137,9 +132,9 @@ def catalog(params, body):
             "condiments": [dict(r) for r in conn.execute("SELECT * FROM condiments ORDER BY id")],
             "recipes": _recipes(conn),
             "combos": _combos(conn),
-            # Fourth version: table numbers and currently usable coupons.
             "tables": [dict(r) for r in conn.execute("SELECT * FROM tables ORDER BY no")],
             "coupons": _usable_coupons(conn),
+            "categories": [dict(r) for r in conn.execute("SELECT * FROM categories ORDER BY sort_order, id")],
         }
     finally:
         conn.close()
@@ -147,7 +142,6 @@ def catalog(params, body):
 
 
 def _dishes(conn):
-    """Dish rows with v4 fields decoded (allergens list, special price flag)."""
     out = []
     for r in conn.execute("SELECT * FROM dishes ORDER BY id"):
         d = dict(r)
@@ -159,10 +153,6 @@ def _dishes(conn):
 
 
 def _usable_coupons(conn):
-    """Coupons the customer may use right now: enabled, unused, unexpired.
-
-    Only the code and a human description are exposed (no internals).
-    """
     now = int(time.time())
     out = []
     for r in conn.execute(
@@ -180,6 +170,71 @@ def _usable_coupons(conn):
     return out
 
 
+# --------------------------------------------------------------- shop status ---
+
+def shop_status(params, body):
+    """Public endpoint: returns whether the shop is open and accepting orders."""
+    conn = db.connect()
+    try:
+        status = db.shop_open_status(conn)
+    finally:
+        conn.close()
+    if not status["accepting"]:
+        if not status["is_open"]:
+            msg = "本店当前暂停营业，欢迎稍后再来"
+        else:
+            msg = "本店营业时间为 %s ~ %s，欢迎届时光临" % (
+                status["open_time"], status["close_time"]
+            )
+        status["closed_message"] = msg
+    else:
+        status["closed_message"] = ""
+    return _ok(status)
+
+
+def admin_shop_save(params, body):
+    """Update shop settings: is_open, open_time, close_time, low_stock_threshold."""
+    _require_admin(body)
+    conn = db.connect()
+    try:
+        with conn:
+            if "is_open" in body:
+                db.set_setting(conn, "is_open", "1" if body["is_open"] else "0")
+            if "open_time" in body:
+                t = str(body["open_time"]).strip()
+                if not re.match(r"^\d{2}:\d{2}$", t):
+                    raise ApiError("时间格式必须是 HH:MM")
+                db.set_setting(conn, "open_time", t)
+            if "close_time" in body:
+                t = str(body["close_time"]).strip()
+                if not re.match(r"^\d{2}:\d{2}$", t):
+                    raise ApiError("时间格式必须是 HH:MM")
+                db.set_setting(conn, "close_time", t)
+            if "low_stock_threshold" in body:
+                try:
+                    thr = int(body["low_stock_threshold"])
+                    if thr < 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise ApiError("低库存阈值必须是非负整数")
+                db.set_setting(conn, "low_stock_threshold", str(thr))
+    finally:
+        conn.close()
+    return _ok({"saved": True})
+
+
+def admin_shop_status(params, body):
+    """Admin: get current shop settings."""
+    _require_admin(body)
+    conn = db.connect()
+    try:
+        status = db.shop_open_status(conn)
+        status["low_stock_threshold"] = int(db.get_setting(conn, "low_stock_threshold", "3"))
+    finally:
+        conn.close()
+    return _ok(status)
+
+
 # ------------------------------------------------------------------ items ---
 
 def _parse_items(items):
@@ -193,7 +248,6 @@ def _parse_items(items):
         if mode not in (None, "free", "recipe", "combo"):
             raise ApiError("商品项格式不正确")
         if mode is None:
-            # Legacy shape: {dish_id, cooking_id, condiment_ids, qty}
             mode = "free"
         try:
             qty = int(it.get("qty") or 1)
@@ -207,27 +261,15 @@ def _parse_items(items):
                 recipe_id = int(it["recipe_id"])
             except (KeyError, TypeError, ValueError):
                 raise ApiError("菜谱项格式不正确")
-            parsed.append(
-                {
-                    "mode": "recipe",
-                    "recipe_id": recipe_id,
-                    "condiment_ids": cond_ids,
-                    "qty": qty,
-                }
-            )
+            parsed.append({"mode": "recipe", "recipe_id": recipe_id,
+                           "condiment_ids": cond_ids, "qty": qty})
         elif mode == "combo":
             try:
                 combo_id = int(it["combo_id"])
             except (KeyError, TypeError, ValueError):
                 raise ApiError("套餐项格式不正确")
-            parsed.append(
-                {
-                    "mode": "combo",
-                    "combo_id": combo_id,
-                    "condiment_ids": cond_ids,
-                    "qty": qty,
-                }
-            )
+            parsed.append({"mode": "combo", "combo_id": combo_id,
+                           "condiment_ids": cond_ids, "qty": qty})
         else:
             raw_ids = it.get("dish_ids")
             if raw_ids:
@@ -241,26 +283,15 @@ def _parse_items(items):
                 except (TypeError, ValueError):
                     raise ApiError("商品项格式不正确")
             else:
-                raise ApiError("自由组合至少需要一个菜品")
+                raise ApiError("自由组合至少需要一个食材")
             cooking = it.get("cooking_id")
-            parsed.append(
-                {
-                    "mode": "free",
-                    "dish_ids": dish_ids,
-                    "cooking_id": int(cooking) if cooking else None,
-                    "condiment_ids": cond_ids,
-                    "qty": qty,
-                }
-            )
+            parsed.append({"mode": "free", "dish_ids": dish_ids,
+                           "cooking_id": int(cooking) if cooking else None,
+                           "condiment_ids": cond_ids, "qty": qty})
     return parsed
 
 
 def _validate_items(conn, items):
-    """Return (total, described_items) or raise ApiError.
-
-    Described items are enriched with names, stock snapshot and unit price so
-    they can be persisted verbatim into items_json.
-    """
     described = []
     total = 0.0
     for it in items:
@@ -281,14 +312,12 @@ def place_order(params, body):
         raise ApiError("姓名必填")
     if not phone:
         raise ApiError("电话必填")
-    # Fourth version: optional coupon code.
     coupon_code = str(body.get("coupon_code") or "").strip()
 
     conn = db.connect()
     try:
-        with conn:  # transaction
+        with conn:
             total, described = _validate_items(conn, items)
-            # Coupon (invalid / expired / already used -> 明确报错，不下单)
             discount = 0.0
             if coupon_code:
                 try:
@@ -313,19 +342,13 @@ def place_order(params, body):
                     status, source, created_at, created_iso)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
-                    order_no,
-                    name,
-                    phone,
+                    order_no, name, phone,
                     str(body.get("table_no") or "").strip() or None,
                     str(body.get("note") or "").strip() or None,
                     str(body.get("pickup_time") or "").strip() or None,
                     json.dumps(described, ensure_ascii=False),
-                    total,
-                    discount,
-                    coupon_code or None,
-                    "待付款",
-                    "扫码",
-                    now,
+                    total, discount, coupon_code or None,
+                    "待付款", "扫码", now,
                     time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
                 ),
             )
@@ -345,11 +368,6 @@ def _load_order_by_no(conn, order_no):
 
 
 def _enrich_items_for_display(conn, items):
-    """Add names / stock snapshot to legacy items (stored before v2).
-
-    New items already carry mode, names and unit price; legacy items
-    (single dish_id) are described in place so both render uniformly.
-    """
     out = []
     for it in items:
         if "mode" in it:
@@ -386,7 +404,7 @@ def cancel_order(params, body):
         raise ApiError("请提供订单号和电话")
     conn = db.connect()
     try:
-        with conn:  # transaction
+        with conn:
             row = _load_order_by_no(conn, order_no)
             if row["customer_phone"] != phone:
                 raise ApiError("订单号或电话不正确", 404)
@@ -423,9 +441,9 @@ def admin_catalog(params, body):
             "condiments": [dict(r) for r in conn.execute("SELECT * FROM condiments ORDER BY id")],
             "recipes": _recipes(conn),
             "combos": _combos(conn),
-            # Fourth version: table numbers + full coupon list (incl. used/disabled).
             "tables": [dict(r) for r in conn.execute("SELECT * FROM tables ORDER BY no")],
             "coupons": [dict(r) for r in conn.execute("SELECT * FROM coupons ORDER BY id DESC")],
+            "categories": [dict(r) for r in conn.execute("SELECT * FROM categories ORDER BY sort_order, id")],
         }
     finally:
         conn.close()
@@ -433,7 +451,6 @@ def admin_catalog(params, body):
 
 
 def _save_table(table, body):
-    """Generic add/update for dishes / cookings / condiments."""
     if table not in ("dishes", "cookings", "condiments"):
         raise ApiError("未知表格: %s" % table)
     if table == "dishes":
@@ -444,7 +461,6 @@ def _save_table(table, body):
         }
         if "image_path" in body:
             values["image_path"] = body.get("image_path") or None
-        # Fourth version: optional special price + allergen/caveat tags.
         if "special_price" in body:
             sp = body.get("special_price")
             values["special_price"] = float(sp) if sp else None
@@ -457,6 +473,10 @@ def _save_table(table, body):
             values["allergens"] = db.allergens_json(
                 [str(t) for t in raw_tags if str(t).strip()]
             )
+        # v5: category_id
+        if "category_id" in body:
+            cid = body.get("category_id")
+            values["category_id"] = int(cid) if cid else None
         missing = [k for k in ("name", "price", "stock") if k not in body]
         if missing:
             raise ApiError("缺少字段: %s" % ", ".join(missing))
@@ -473,7 +493,6 @@ def _save_table(table, body):
     try:
         with conn:
             _require_admin(body)
-            old_image = None
             if body.get("id") is not None:
                 old_image = conn.execute(
                     "SELECT image_path FROM %s WHERE id=?" % table,
@@ -500,7 +519,6 @@ def _save_table(table, body):
 
 
 def admin_save_item(params, body):
-    """Add/update dishes, cookings and condiments."""
     return _save_table(body.get("table"), body)
 
 
@@ -521,15 +539,13 @@ def admin_delete_item(params, body):
                 raise ApiError("记录不存在")
             if table == "dishes" and (
                 conn.execute(
-                    "SELECT COUNT(*) AS c FROM recipe_items WHERE dish_id=?",
-                    (item_id,),
+                    "SELECT COUNT(*) AS c FROM recipe_items WHERE dish_id=?", (item_id,)
                 ).fetchone()["c"]
                 or conn.execute(
-                    "SELECT COUNT(*) AS c FROM combo_items WHERE dish_id=?",
-                    (item_id,),
+                    "SELECT COUNT(*) AS c FROM combo_items WHERE dish_id=?", (item_id,)
                 ).fetchone()["c"]
             ):
-                raise ApiError("该菜品仍被菜谱/套餐引用，请先更新或删除相关菜谱或套餐")
+                raise ApiError("该食材仍被菜谱/套餐引用，请先更新或删除相关菜谱或套餐")
             if table == "dishes":
                 _remove_upload_file(row["image_path"])
             conn.execute("DELETE FROM %s WHERE id=?" % table, (item_id,))
@@ -541,11 +557,6 @@ def admin_delete_item(params, body):
 # ---------------------------------------------------------------- recipes ---
 
 def admin_save_recipe(params, body):
-    """Add or update a recipe.
-
-    body: {name, price, cooking_id|null, is_active, image_path?, items:
-          [{dish_id, qty}], id?}
-    """
     name = str(body.get("name") or "").strip()
     if not name:
         raise ApiError("菜谱名称不能为空")
@@ -557,10 +568,8 @@ def admin_save_recipe(params, body):
     cooking_id = int(cooking) if cooking else None
     is_active = 1 if body.get("is_active", True) else 0
     items = body.get("items") or []
-    # image_path omitted -> keep the current image; present (even "") -> set/clear.
     has_image_key = "image_path" in body
     image_path = body.get("image_path") or None
-    # Fourth version: optional special price + allergen tags (both optional).
     special_price = body.get("special_price")
     special_price = float(special_price) if special_price else None
     if special_price is not None:
@@ -572,14 +581,12 @@ def admin_save_recipe(params, body):
     cleaned = []
     for it in items:
         try:
-            cleaned.append(
-                {
-                    "dish_id": int(it["dish_id"]),
-                    "qty": max(1, int(it.get("qty") or 1)),
-                }
-            )
+            cleaned.append({
+                "dish_id": int(it["dish_id"]),
+                "qty": max(1, int(it.get("qty") or 1)),
+            })
         except (KeyError, TypeError, ValueError):
-            raise ApiError("菜谱包含的菜品格式不正确")
+            raise ApiError("菜谱包含的食材格式不正确")
     image_path = body.get("image_path") or None
 
     conn = db.connect()
@@ -587,16 +594,9 @@ def admin_save_recipe(params, body):
         with conn:
             _require_admin(body)
             for it in cleaned:
-                if (
-                    conn.execute("SELECT 1 FROM dishes WHERE id=?", (it["dish_id"],))
-                    .fetchone()
-                    is None
-                ):
-                    raise ApiError("菜谱引用了不存在的菜品 #%d" % it["dish_id"])
-            if cooking_id and (
-                conn.execute("SELECT 1 FROM cookings WHERE id=?", (cooking_id,)).fetchone()
-                is None
-            ):
+                if conn.execute("SELECT 1 FROM dishes WHERE id=?", (it["dish_id"],)).fetchone() is None:
+                    raise ApiError("菜谱引用了不存在的食材 #%d" % it["dish_id"])
+            if cooking_id and conn.execute("SELECT 1 FROM cookings WHERE id=?", (cooking_id,)).fetchone() is None:
                 raise ApiError("菜谱引用的做法不存在")
             rid = body.get("id")
             if rid is not None:
@@ -608,32 +608,21 @@ def admin_save_recipe(params, body):
                     image_path = old["image_path"]
                 elif image_path and image_path != old["image_path"]:
                     _remove_upload_file(old["image_path"])
-                # absent keys keep the previous values (toggle on/off paths).
                 if "special_price" not in body:
                     special_price = old["special_price"]
                 if "allergens" not in body:
                     allergens = old["allergens"]
                 conn.execute(
-                    """UPDATE recipes
-                       SET name=?, price=?, image_path=?, cooking_id=?, is_active=?,
-                          special_price=?, allergens=?
-                       WHERE id=?""",
-                    (
-                        name, price, image_path, cooking_id, is_active,
-                        special_price, allergens, rid,
-                    ),
+                    """UPDATE recipes SET name=?, price=?, image_path=?, cooking_id=?,
+                       is_active=?, special_price=?, allergens=? WHERE id=?""",
+                    (name, price, image_path, cooking_id, is_active, special_price, allergens, rid),
                 )
                 conn.execute("DELETE FROM recipe_items WHERE recipe_id=?", (rid,))
             else:
                 cur = conn.execute(
-                    """INSERT INTO recipes
-                       (name, price, image_path, cooking_id, is_active,
-                        special_price, allergens, created_at)
-                       VALUES (?,?,?,?,?,?,?,?)""",
-                    (
-                        name, price, image_path, cooking_id, is_active,
-                        special_price, allergens, int(time.time()),
-                    ),
+                    """INSERT INTO recipes(name, price, image_path, cooking_id,
+                       is_active, special_price, allergens, created_at) VALUES (?,?,?,?,?,?,?,?)""",
+                    (name, price, image_path, cooking_id, is_active, special_price, allergens, int(time.time())),
                 )
                 rid = cur.lastrowid
             if cleaned:
@@ -669,11 +658,6 @@ def admin_delete_recipe(params, body):
 # ---------------------------------------------------------------- combos ---
 
 def admin_save_combo(params, body):
-    """Add or update a combo (套餐).
-
-    body: {name, price, cooking_id|null, is_active, image_path?, items:
-          [{dish_id, qty}], id?}
-    """
     name = str(body.get("name") or "").strip()
     if not name:
         raise ApiError("套餐名称不能为空")
@@ -687,7 +671,6 @@ def admin_save_combo(params, body):
     items = body.get("items") or []
     has_image_key = "image_path" in body
     image_path = body.get("image_path") or None
-    # Fourth version: optional special price + allergen tags (both optional).
     special_price = body.get("special_price")
     special_price = float(special_price) if special_price else None
     if special_price is not None:
@@ -699,30 +682,21 @@ def admin_save_combo(params, body):
     cleaned = []
     for it in items:
         try:
-            cleaned.append(
-                {
-                    "dish_id": int(it["dish_id"]),
-                    "qty": max(1, int(it.get("qty") or 1)),
-                }
-            )
+            cleaned.append({
+                "dish_id": int(it["dish_id"]),
+                "qty": max(1, int(it.get("qty") or 1)),
+            })
         except (KeyError, TypeError, ValueError):
-            raise ApiError("套餐包含的菜品格式不正确")
+            raise ApiError("套餐包含的食材格式不正确")
 
     conn = db.connect()
     try:
         with conn:
             _require_admin(body)
             for it in cleaned:
-                if (
-                    conn.execute("SELECT 1 FROM dishes WHERE id=?", (it["dish_id"],))
-                    .fetchone()
-                    is None
-                ):
-                    raise ApiError("套餐引用了不存在的菜品 #%d" % it["dish_id"])
-            if cooking_id and (
-                conn.execute("SELECT 1 FROM cookings WHERE id=?", (cooking_id,)).fetchone()
-                is None
-            ):
+                if conn.execute("SELECT 1 FROM dishes WHERE id=?", (it["dish_id"],)).fetchone() is None:
+                    raise ApiError("套餐引用了不存在的食材 #%d" % it["dish_id"])
+            if cooking_id and conn.execute("SELECT 1 FROM cookings WHERE id=?", (cooking_id,)).fetchone() is None:
                 raise ApiError("套餐引用的做法不存在")
             cid = body.get("id")
             if cid is not None:
@@ -734,32 +708,21 @@ def admin_save_combo(params, body):
                     image_path = old["image_path"]
                 elif image_path and image_path != old["image_path"]:
                     _remove_upload_file(old["image_path"])
-                # absent keys keep the previous values (toggle on/off paths).
                 if "special_price" not in body:
                     special_price = old["special_price"]
                 if "allergens" not in body:
                     allergens = old["allergens"]
                 conn.execute(
-                    """UPDATE combos
-                       SET name=?, price=?, image_path=?, cooking_id=?, is_active=?,
-                          special_price=?, allergens=?
-                       WHERE id=?""",
-                    (
-                        name, price, image_path, cooking_id, is_active,
-                        special_price, allergens, cid,
-                    ),
+                    """UPDATE combos SET name=?, price=?, image_path=?, cooking_id=?,
+                       is_active=?, special_price=?, allergens=? WHERE id=?""",
+                    (name, price, image_path, cooking_id, is_active, special_price, allergens, cid),
                 )
                 conn.execute("DELETE FROM combo_items WHERE combo_id=?", (cid,))
             else:
                 cur = conn.execute(
-                    """INSERT INTO combos
-                       (name, price, image_path, cooking_id, is_active,
-                        special_price, allergens, created_at)
-                       VALUES (?,?,?,?,?,?,?,?)""",
-                    (
-                        name, price, image_path, cooking_id, is_active,
-                        special_price, allergens, int(time.time()),
-                    ),
+                    """INSERT INTO combos(name, price, image_path, cooking_id,
+                       is_active, special_price, allergens, created_at) VALUES (?,?,?,?,?,?,?,?)""",
+                    (name, price, image_path, cooking_id, is_active, special_price, allergens, int(time.time())),
                 )
                 cid = cur.lastrowid
             if cleaned:
@@ -791,10 +754,10 @@ def admin_delete_combo(params, body):
         conn.close()
     return _ok({"deleted": True})
 
+
 # --------------------------------------------------------------- uploads ----
 
 def _sniff_image_ext(data):
-    """Return a file extension from magic bytes, or None if unsupported."""
     for sig, ext in IMAGE_SIGNATURES:
         if data.startswith(sig):
             if ext == "webp" and data[8:12] != b"WEBP":
@@ -804,7 +767,6 @@ def _sniff_image_ext(data):
 
 
 def _remove_upload_file(rel_path):
-    """Best-effort removal of a stored upload (path relative to static/)."""
     if not rel_path:
         return
     full = os.path.normpath(os.path.join(STATIC_DIR, rel_path))
@@ -816,16 +778,9 @@ def _remove_upload_file(rel_path):
 
 
 def admin_upload_image(params, body):
-    """Store a reference image, return its static-relative path.
-
-    body: {table: dishes|recipes|combos, data: base64 or data URL, filename: hint,
-           id: optional record to attach to}
-    The image is written to static/uploads/ immediately; attaching to a
-    record happens on save.
-    """
     table = body.get("table")
     if table not in ("dishes", "recipes", "combos"):
-        raise ApiError("图片仅支持菜品、菜谱或套餐")
+        raise ApiError("图片仅支持食材、菜谱或套餐")
     raw = str(body.get("data") or "")
     m = re.match(r"^data:[^,]*,(.*)$", raw, re.S)
     b64 = m.group(1) if m else raw
@@ -882,22 +837,14 @@ def admin_set_status(params, body):
             if new_status == "已取消":
                 db.restore_stock(conn, db.items_from_json(row["items_json"]))
                 db.release_coupon(conn, row["coupon_code"])
-            conn.execute(
-                "UPDATE orders SET status=? WHERE order_no=?", (new_status, order_no)
-            )
+            conn.execute("UPDATE orders SET status=? WHERE order_no=?", (new_status, order_no))
     finally:
         conn.close()
     return _ok({"status": new_status})
 
 
 def admin_add_order(params, body):
-    """Manual offline order; marked paid (已付款) by default.
-
-    Accepts the same item model as customer orders (free combinations and/or
-    recipe lines), so an owner can book offline recipe orders too.
-    """
     items = _parse_items(body.get("items"))
-    # Fourth version: manual offline orders may carry a coupon too.
     coupon_code = str(body.get("coupon_code") or "").strip()
     conn = db.connect()
     try:
@@ -920,7 +867,7 @@ def admin_add_order(params, body):
             now = int(time.time())
             status = str(body.get("status") or "").strip()
             if status not in ("待付款", "已付款"):
-                status = "已付款"  # offline orders are paid unless told otherwise
+                status = "已付款"
             conn.execute(
                 """INSERT INTO orders
                    (order_no, customer_name, customer_phone, table_no, note,
@@ -935,12 +882,8 @@ def admin_add_order(params, body):
                     str(body.get("note") or "").strip() or None,
                     None,
                     json.dumps(described, ensure_ascii=False),
-                    total,
-                    discount,
-                    coupon_code or None,
-                    status,
-                    "手动",
-                    now,
+                    total, discount, coupon_code or None,
+                    status, "手动", now,
                     time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
                 ),
             )
@@ -950,17 +893,15 @@ def admin_add_order(params, body):
     if coupon_code:
         result["paid"] = round(total - discount, 2)
     return _ok(result)
+
+
 import qrsvg
 
 
-
-
-# ------------------------------------------------ fourth version: tables ---
+# ------------------------------------------------ tables ---
 
 def _lan_base_url():
-    """Best-effort LAN base URL used for the fixed table QR codes."""
     import socket
-
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -974,10 +915,6 @@ def _lan_base_url():
 
 
 def admin_table_save(params, body):
-    """Add or update a table number.
-
-    body: {no, label?, id?} - id present means update, absent means create.
-    """
     no = str(body.get("no") or "").strip()
     if not no:
         raise ApiError("桌号不能为空")
@@ -992,9 +929,7 @@ def admin_table_save(params, body):
                 row = conn.execute("SELECT * FROM tables WHERE id=?", (tid,)).fetchone()
                 if row is None:
                     raise ApiError("桌号不存在")
-                dup = conn.execute(
-                    "SELECT 1 FROM tables WHERE no=? AND id<>?", (no, tid)
-                ).fetchone()
+                dup = conn.execute("SELECT 1 FROM tables WHERE no=? AND id<>?", (no, tid)).fetchone()
                 if dup:
                     raise ApiError("已有其他桌使用桌号 %s" % no)
                 conn.execute("UPDATE tables SET no=?, label=? WHERE id=?", (no, label, tid))
@@ -1030,7 +965,6 @@ def admin_table_delete(params, body):
 
 
 def admin_tables(params, body):
-    """All table numbers, each with its fixed QR code (SVG, generated locally)."""
     _require_admin(body)
     conn = db.connect()
     try:
@@ -1038,26 +972,16 @@ def admin_tables(params, body):
         out = []
         for r in conn.execute("SELECT * FROM tables ORDER BY no"):
             url = "%s/?table=%s" % (base, r["no"])
-            out.append(
-                {
-                    "id": r["id"],
-                    "no": r["no"],
-                    "label": r["label"],
-                    "url": url,
-                    "qr_svg": qrsvg.qr_svg(url),
-                }
-            )
+            out.append({
+                "id": r["id"], "no": r["no"], "label": r["label"],
+                "url": url, "qr_svg": qrsvg.qr_svg(url),
+            })
     finally:
         conn.close()
     return _ok({"tables": out})
 
 
 def table_orders(params, body):
-    """Open (unsettled) orders for one table, plus the per-table total.
-
-    params: table=<no>. Admin-only: the per-table open-order rollup exposes
-    other guests' name/phone, so the password is required.
-    """
     _require_admin(body)
     table_no = str(params.get("table") or body.get("table") or "").strip()
     if not table_no:
@@ -1070,14 +994,9 @@ def table_orders(params, body):
     return _ok({"table": table_no, "orders": orders, "total": total})
 
 
-# ------------------------------------------------- fourth version: coupons --
+# ------------------------------------------------- coupons --
 
 def admin_coupon_save(params, body):
-    """Create, or update (enable/disable / value / validity) a coupon.
-
-    body: {code?, type: 'fixed'|'percent', value, valid_until?, is_enabled?,
-          id?} - id present means update, absent means create by code.
-    """
     conn = db.connect()
     try:
         with conn:
@@ -1094,8 +1013,7 @@ def admin_coupon_save(params, body):
                 value = body.get("value")
                 valid_until = body.get("valid_until")
                 conn.execute(
-                    """UPDATE coupons SET is_enabled=?, value=?, valid_until=?
-                       WHERE id=?""",
+                    "UPDATE coupons SET is_enabled=?, value=?, valid_until=? WHERE id=?",
                     (
                         is_enabled,
                         float(value) if value is not None else row["value"],
@@ -1104,7 +1022,6 @@ def admin_coupon_save(params, body):
                     ),
                 )
                 return _ok({"saved": True, "id": cid})
-            # create
             code = str(body.get("code") or "").strip().upper()
             if len(code) < 2:
                 raise ApiError("券码至少 2 个字符")
@@ -1128,14 +1045,7 @@ def admin_coupon_save(params, body):
             cur = conn.execute(
                 """INSERT INTO coupons(code, type, value, valid_until,
                    is_enabled, used, created_at) VALUES (?,?,?,?,?,0,?)""",
-                (
-                    code,
-                    ctype,
-                    value,
-                    valid_until,
-                    1 if body.get("is_enabled", True) else 0,
-                    int(time.time()),
-                ),
+                (code, ctype, value, valid_until, 1 if body.get("is_enabled", True) else 0, int(time.time())),
             )
             return _ok({"saved": True, "id": cur.lastrowid})
     finally:
@@ -1162,10 +1072,9 @@ def admin_coupon_delete(params, body):
     return _ok({"deleted": True})
 
 
-# ------------------------------------------- fourth version: status advance --
+# ------------------------------------------- status advance --
 
 def admin_advance_status(params, body):
-    """One-click advance: 待付款->已付款->待确认->制作中->已出餐->已完成."""
     order_no = str(body.get("order_no") or "").strip()
     conn = db.connect()
     try:
@@ -1180,3 +1089,252 @@ def admin_advance_status(params, body):
     finally:
         conn.close()
     return _ok({"status": new_status})
+
+
+# ------------------------------------------------- v5: categories --
+
+def admin_category_save(params, body):
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise ApiError("分类名称不能为空")
+    try:
+        sort_order = int(body.get("sort_order") or 0)
+    except (TypeError, ValueError):
+        sort_order = 0
+    conn = db.connect()
+    try:
+        with conn:
+            _require_admin(body)
+            cid = body.get("id")
+            if cid is not None:
+                cid = int(cid)
+                row = conn.execute("SELECT 1 FROM categories WHERE id=?", (cid,)).fetchone()
+                if row is None:
+                    raise ApiError("分类不存在")
+                conn.execute(
+                    "UPDATE categories SET name=?, sort_order=? WHERE id=?",
+                    (name, sort_order, cid),
+                )
+            else:
+                dup = conn.execute("SELECT 1 FROM categories WHERE name=?", (name,)).fetchone()
+                if dup:
+                    raise ApiError("分类名称「%s」已存在" % name)
+                cur = conn.execute(
+                    "INSERT INTO categories(name, sort_order) VALUES (?,?)",
+                    (name, sort_order),
+                )
+                cid = cur.lastrowid
+    finally:
+        conn.close()
+    return _ok({"saved": True, "id": cid})
+
+
+def admin_category_delete(params, body):
+    try:
+        cid = int(body.get("id"))
+    except (TypeError, ValueError):
+        raise ApiError("缺少 id")
+    conn = db.connect()
+    try:
+        with conn:
+            _require_admin(body)
+            row = conn.execute("SELECT 1 FROM categories WHERE id=?", (cid,)).fetchone()
+            if row is None:
+                raise ApiError("分类不存在")
+            # Unlink dishes from this category
+            conn.execute("UPDATE dishes SET category_id=NULL WHERE category_id=?", (cid,))
+            conn.execute("DELETE FROM categories WHERE id=?", (cid,))
+    finally:
+        conn.close()
+    return _ok({"deleted": True})
+
+
+# ------------------------------------------------- v5: low stock --
+
+def admin_low_stock(params, body):
+    _require_admin(body)
+    conn = db.connect()
+    try:
+        dishes, threshold = db.low_stock_dishes(conn)
+    finally:
+        conn.close()
+    return _ok({"low_stock": dishes, "threshold": threshold})
+
+
+# ------------------------------------------------- v5: daily report --
+
+def _day_range(date_str):
+    """Return (start_ts, end_ts) Unix timestamps for a YYYY-MM-DD date string."""
+    import calendar
+    try:
+        t = time.strptime(date_str, "%Y-%m-%d")
+    except (ValueError, TypeError):
+        t = time.localtime()
+    start = time.mktime(time.struct_time((t.tm_year, t.tm_mon, t.tm_mday,
+                                          0, 0, 0, 0, 0, -1)))
+    end = start + 86400
+    return int(start), int(end)
+
+
+def admin_report(params, body):
+    _require_admin(body)
+    date_str = str(params.get("date") or body.get("date") or "").strip()
+    if not date_str:
+        date_str = time.strftime("%Y-%m-%d")
+    start_ts, end_ts = _day_range(date_str)
+    conn = db.connect()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM orders WHERE created_at >= ? AND created_at < ? ORDER BY id",
+            (start_ts, end_ts),
+        )]
+        for r in rows:
+            r["items"] = db.items_from_json(r["items_json"])
+
+        total_count = len(rows)
+        cancelled_count = sum(1 for r in rows if r["status"] == "已取消")
+
+        # Revenue: orders that are paid (not cancelled, not 待付款)
+        paid_statuses = {"已付款", "待确认", "制作中", "已出餐", "已完成"}
+        completed_statuses = {"已完成"}
+        paid_revenue = sum(
+            (r["total"] - (r.get("discount") or 0))
+            for r in rows if r["status"] in paid_statuses
+        )
+        completed_revenue = sum(
+            (r["total"] - (r.get("discount") or 0))
+            for r in rows if r["status"] in completed_statuses
+        )
+
+        # Top dishes by qty in paid orders
+        dish_qty = {}
+        for r in rows:
+            if r["status"] not in paid_statuses:
+                continue
+            for it in r["items"]:
+                mode = it.get("mode", "free")
+                qty = it.get("qty", 1)
+                if mode == "free":
+                    title = it.get("title") or it.get("dish_name") or "未知食材"
+                elif mode == "recipe":
+                    title = it.get("recipe_name") or it.get("title") or "未知菜谱"
+                else:
+                    title = it.get("combo_name") or it.get("title") or "未知套餐"
+                dish_qty[title] = dish_qty.get(title, 0) + qty
+
+        top5 = sorted(dish_qty.items(), key=lambda x: x[1], reverse=True)[:5]
+
+        result = {
+            "date": date_str,
+            "total_count": total_count,
+            "cancelled_count": cancelled_count,
+            "paid_revenue": round(paid_revenue, 2),
+            "completed_revenue": round(completed_revenue, 2),
+            "top_dishes": [{"name": n, "qty": q} for n, q in top5],
+        }
+    finally:
+        conn.close()
+    return _ok(result)
+
+
+def admin_report_csv(params, body):
+    """Return raw CSV bytes for download."""
+    _require_admin(body)
+    date_str = str(params.get("date") or body.get("date") or "").strip()
+    if not date_str:
+        date_str = time.strftime("%Y-%m-%d")
+    start_ts, end_ts = _day_range(date_str)
+    conn = db.connect()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM orders WHERE created_at >= ? AND created_at < ? ORDER BY id",
+            (start_ts, end_ts),
+        )]
+        for r in rows:
+            r["items"] = db.items_from_json(r["items_json"])
+    finally:
+        conn.close()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["订单号", "日期时间", "顾客姓名", "电话", "桌号",
+                     "菜品明细", "总价", "优惠", "实付", "状态", "来源"])
+    for r in rows:
+        # Build item summary string
+        parts = []
+        for it in r["items"]:
+            mode = it.get("mode", "free")
+            qty = it.get("qty", 1)
+            if mode == "recipe":
+                title = it.get("recipe_name") or it.get("title") or "菜谱"
+            elif mode == "combo":
+                title = it.get("combo_name") or it.get("title") or "套餐"
+            else:
+                title = it.get("title") or it.get("dish_name") or "食材"
+            parts.append("%s×%d" % (title, qty))
+        items_str = "；".join(parts)
+        discount = r.get("discount") or 0
+        paid = round(r["total"] - discount, 2)
+        writer.writerow([
+            r["order_no"],
+            r.get("created_iso", ""),
+            r.get("customer_name", ""),
+            r.get("customer_phone", ""),
+            r.get("table_no") or "",
+            items_str,
+            "%.2f" % r["total"],
+            "%.2f" % discount,
+            "%.2f" % paid,
+            r.get("status", ""),
+            r.get("source", ""),
+        ])
+
+    # UTF-8 BOM so Excel opens without encoding issues
+    csv_bytes = b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
+    return 200, csv_bytes, "text/csv; charset=utf-8"
+
+
+# ------------------------------------------------- v5: backup --
+
+def admin_backup_download(params, body):
+    """Return the SQLite DB file as a binary download."""
+    _require_admin(body)
+    db_path = db.DB_PATH
+    if not os.path.isfile(db_path):
+        raise ApiError("数据库文件不存在", 404)
+    with open(db_path, "rb") as f:
+        data = f.read()
+    return 200, data, "application/octet-stream"
+
+
+def admin_backup_restore(params, body):
+    """Receive base64-encoded DB, save a timestamped copy of the current DB,
+    write the new one, and return {restored: true}."""
+    _require_admin(body)
+    raw = str(body.get("data") or "")
+    m = re.match(r"^data:[^,]*,(.*)$", raw, re.S)
+    b64 = m.group(1) if m else raw
+    if not b64:
+        raise ApiError("备份数据不能为空")
+    try:
+        new_db_bytes = base64.b64decode(b64, validate=True)
+    except Exception:
+        raise ApiError("备份文件数据无效")
+    # Minimal SQLite magic check
+    if not new_db_bytes.startswith(b"SQLite format 3"):
+        raise ApiError("上传的文件不是有效的 SQLite 数据库")
+
+    db_path = db.DB_PATH
+    db_dir = os.path.dirname(db_path)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    backup_path = os.path.join(db_dir, "diancai_backup_%s.db" % stamp)
+
+    # Save current DB first
+    if os.path.isfile(db_path):
+        shutil.copy2(db_path, backup_path)
+
+    # Write the new DB
+    with open(db_path, "wb") as f:
+        f.write(new_db_bytes)
+
+    return _ok({"restored": True, "backup_saved_as": os.path.basename(backup_path)})

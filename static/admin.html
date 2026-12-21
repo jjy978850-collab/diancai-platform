@@ -20,8 +20,12 @@
     </section>
 
     <div id="app" class="hidden">
+      <!-- Low stock banner (shown after login if any dishes are low) -->
+      <div id="low-stock-banner" class="low-stock-banner hidden"></div>
+
       <div class="admin-tabs">
-        <button data-tab="dishes" class="active" onclick="switchTab('dishes')">菜品</button>
+        <button data-tab="dishes" class="active" onclick="switchTab('dishes')">食材</button>
+        <button data-tab="categories" onclick="switchTab('categories')">分类</button>
         <button data-tab="cookings" onclick="switchTab('cookings')">做法</button>
         <button data-tab="condiments" onclick="switchTab('condiments')">调料</button>
         <button data-tab="recipes" onclick="switchTab('recipes')">菜谱</button>
@@ -30,11 +34,15 @@
         <button data-tab="coupons" onclick="switchTab('coupons')">优惠券</button>
         <button data-tab="orders" onclick="switchTab('orders')">订单</button>
         <button data-tab="manual" onclick="switchTab('manual')">手动加单</button>
+        <button data-tab="shop" onclick="switchTab('shop')">营业设置</button>
+        <button data-tab="report" onclick="switchTab('report')">报表</button>
+        <button data-tab="backup" onclick="switchTab('backup')">备份</button>
         <button class="ghost" onclick="logout()">退出</button>
       </div>
 
+      <!-- Catalog (dishes / cookings / condiments) -->
       <section id="tab-catalog">
-        <h2 id="catalog-title">菜品管理</h2>
+        <h2 id="catalog-title">食材管理</h2>
         <div id="catalog-list"><div class="empty">加载中…</div></div>
         <h3 id="catalog-form-title" style="margin-top:16px">新增</h3>
         <div id="catalog-form" class="form-grid"></div>
@@ -44,12 +52,26 @@
         </div>
       </section>
 
+      <!-- Categories -->
+      <section id="tab-categories" class="hidden">
+        <h2>分类管理</h2>
+        <p class="empty">为食材设置分类，顾客点餐时可按分类筛选。</p>
+        <div id="categories-list"><div class="empty">加载中…</div></div>
+        <h3 style="margin-top:16px">新增分类</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input id="cat-name" placeholder="分类名称" style="max-width:160px">
+          <input id="cat-sort" type="number" placeholder="排序（数字越小越前）" style="max-width:160px" value="0">
+          <button class="ghost" onclick="saveCategory()">添加</button>
+        </div>
+      </section>
+
+      <!-- Recipes -->
       <section id="tab-recipes" class="hidden">
         <h2>菜谱管理</h2>
         <div id="recipes-list"><div class="empty">加载中…</div></div>
         <h3 id="recipe-form-title" style="margin-top:16px">新增菜谱</h3>
         <div class="form-grid">
-          <label class="field">菜谱名称<input id="rf-name" placeholder="如：排骨能量套餐"></label>
+          <label class="field">菜谱名称<input id="rf-name" placeholder="如：红烧排骨"></label>
           <label class="field">定价（元）<input id="rf-price" type="number" step="0.01" min="0" placeholder="0.00"></label>
           <label class="field">特价（选填，0/留空 = 不启用）<input id="rf-special" type="number" step="0.01" min="0" placeholder="0.00"></label>
           <label class="field">过敏原/备注（逗号分隔）<input id="rf-allergens" placeholder="如：鱼,辣"></label>
@@ -60,7 +82,7 @@
             <div style="padding-top:10px"><label class="inline"><input id="rf-active" type="checkbox" checked> 上架销售</label></div>
           </label>
           <div class="field full">
-            <div>包含的菜品及数量 <button type="button" class="ghost small" onclick="addRecipeItemRow()">+ 添加菜品</button></div>
+            <div>包含的食材及数量 <button type="button" class="ghost small" onclick="addRecipeItemRow()">+ 添加食材</button></div>
             <div id="rf-items" style="margin-top:6px"></div>
           </div>
           <div class="field full">
@@ -80,6 +102,7 @@
         </div>
       </section>
 
+      <!-- Combos -->
       <section id="tab-combos" class="hidden">
         <h2>套餐管理</h2>
         <div id="combos-list"><div class="empty">加载中…</div></div>
@@ -96,7 +119,7 @@
             <div style="padding-top:10px"><label class="inline"><input id="cf-combo-active" type="checkbox" checked> 上架销售</label></div>
           </label>
           <div class="field full">
-            <div>包含的菜品及数量 <button type="button" class="ghost small" onclick="addComboItemRow()">+ 添加菜品</button></div>
+            <div>包含的食材及数量 <button type="button" class="ghost small" onclick="addComboItemRow()">+ 添加食材</button></div>
             <div id="cf-combo-items" style="margin-top:6px"></div>
           </div>
           <div class="field full">
@@ -116,6 +139,7 @@
         </div>
       </section>
 
+      <!-- Tables -->
       <section id="tab-tables" class="hidden">
         <h2>桌号与二维码</h2>
         <p class="empty">每桌一个固定链接（带桌号参数），二维码在本地生成，顾客扫码自动带桌号、无需手填；同一桌可多次加单，后台可按桌查看该桌未结订单汇总。</p>
@@ -130,6 +154,7 @@
         <div id="t-summary"></div>
       </section>
 
+      <!-- Coupons -->
       <section id="tab-coupons" class="hidden">
         <h2>优惠券管理</h2>
         <p class="empty">满减券（立减金额）或折扣券（如 15 = 全场减 15%）。每张默认一次性使用；可停用/启用、可设有效期。</p>
@@ -149,27 +174,30 @@
         <button class="ghost" style="margin-top:8px" onclick="createCoupon()">创建优惠券</button>
       </section>
 
+      <!-- Orders -->
       <section id="tab-orders" class="hidden">
         <h2>订单列表 <button class="ghost small" onclick="refreshOrders(false)">刷新</button></h2>
         <p class="empty">每 4 秒自动刷新；有新订单会响铃并高亮。状态流：待付款 → 已付款 → 待确认 → 制作中 → 已出餐 → 已完成，「推进」一键推进一步。</p>
+        <div id="low-stock-inline" class="low-stock-inline hidden"></div>
         <div style="display:flex;gap:8px;margin-bottom:8px">
           <input id="orders-table-filter" placeholder="按桌号筛选（选填）" style="width:160px" oninput="renderFilteredOrders()">
         </div>
         <div id="orders-list"></div>
       </section>
 
+      <!-- Manual order -->
       <section id="tab-manual" class="hidden">
         <h2>手动添加线下订单</h2>
         <div class="form-grid">
           <label class="field full">点菜模式
             <select id="m-mode" onchange="toggleManualMode()">
-              <option value="free">自由组合（菜品任意组合）</option>
-              <option value="recipe">菜谱（固定菜品 + 固定做法）</option>
-              <option value="combo">套餐（多菜打包一个价）</option>
+              <option value="free">自由组合（食材任意组合）</option>
+              <option value="recipe">菜谱（固定食材 + 固定做法）</option>
+              <option value="combo">套餐（多食材打包一个价）</option>
             </select>
           </label>
           <div id="m-free-fields" class="field full">
-            <div>选择菜品（可勾选多个组合）</div>
+            <div>选择食材（可勾选多个组合）</div>
             <div id="m-dishes" class="manual-dishes"></div>
             <label class="field">做法（可不加）
               <select id="m-cooking"></select>
@@ -198,6 +226,61 @@
           <label class="field full"><label class="inline"><input id="m-paid" type="checkbox" checked> 已线下付款</label></label>
         </div>
         <button style="width:100%" onclick="submitManual()">添加订单</button>
+      </section>
+
+      <!-- Shop settings (v5) -->
+      <section id="tab-shop" class="hidden">
+        <h2>营业设置</h2>
+        <div class="form-grid">
+          <label class="field">营业状态
+            <div style="padding-top:10px">
+              <label class="inline"><input id="shop-is-open" type="checkbox"> 当前开门营业</label>
+            </div>
+          </label>
+          <label class="field">低库存预警阈值（份数）
+            <input id="shop-threshold" type="number" min="0" placeholder="默认 3">
+          </label>
+          <label class="field">每日营业开始时间（HH:MM）
+            <input id="shop-open-time" placeholder="如：09:00">
+          </label>
+          <label class="field">每日营业结束时间（HH:MM）
+            <input id="shop-close-time" placeholder="如：22:00">
+          </label>
+        </div>
+        <p class="empty" style="margin-top:8px">注意：营业状态关闭或在营业时间之外时，顾客端将显示打烊提示，无法添加到购物篮或下单。</p>
+        <button onclick="saveShopSettings()">保存设置</button>
+        <div id="shop-save-result" style="margin-top:8px"></div>
+      </section>
+
+      <!-- Report (v5) -->
+      <section id="tab-report" class="hidden">
+        <h2>今日报表</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+          <input id="report-date" type="date" style="max-width:160px">
+          <button class="ghost small" onclick="loadReport()">查询</button>
+          <button class="ghost small" onclick="downloadReportCSV()">导出 CSV</button>
+        </div>
+        <div id="report-content"><div class="empty">点击「查询」加载报表</div></div>
+      </section>
+
+      <!-- Backup (v5) -->
+      <section id="tab-backup" class="hidden">
+        <h2>数据备份与恢复</h2>
+        <h3>下载备份</h3>
+        <p class="empty">将当前数据库文件下载到本地，建议每天备份一次。</p>
+        <button class="ghost" onclick="downloadBackup()">下载数据库备份</button>
+
+        <h3 style="margin-top:20px">恢复备份</h3>
+        <div class="backup-warning">⚠️ 上传备份文件将覆盖当前数据库，操作不可逆。上传前会自动保存一份当前数据库的副本。</div>
+        <div style="margin-top:10px">
+          <input id="backup-file" type="file" accept=".db" style="margin-bottom:8px">
+          <div style="display:flex;gap:8px">
+            <button class="ghost" id="restore-btn-1" onclick="restoreStep1()">上传并恢复</button>
+            <button id="restore-btn-2" class="hidden" onclick="restoreStep2()" style="background:#c0392b">确认覆盖（不可恢复）</button>
+            <button class="ghost small hidden" id="restore-btn-cancel" onclick="restoreCancel()">取消</button>
+          </div>
+          <div id="backup-result" style="margin-top:8px"></div>
+        </div>
       </section>
     </div>
   </main>

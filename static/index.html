@@ -13,6 +13,9 @@
     <div id="table-banner" class="table-banner hidden"></div>
   </header>
 
+  <!-- v5: shop closed banner -->
+  <div id="shop-closed-banner" class="shop-closed-banner hidden"></div>
+
   <main>
     <section>
       <h2>点单</h2>
@@ -21,10 +24,12 @@
         <button id="mode-recipe-btn" onclick="switchMode('recipe')">菜谱</button>
         <button id="mode-combo-btn" onclick="switchMode('combo')">套餐</button>
       </div>
-      <div id="mode-hint" class="mode-hint">可勾选 1 个或多个菜品组合成一份，自选做法和调料。</div>
+      <div id="mode-hint" class="mode-hint">可勾选 1 个或多个食材组合成一道菜，自选做法和调料。</div>
 
       <div id="free-panel">
-        <div id="menu" class="dish-list"><div class="empty">加载中…</div></div>
+        <!-- v5: category filter bar -->
+        <div id="category-filter-bar" class="category-filter-bar hidden"></div>
+        <div id="menu" class="dish-container"><div class="empty">加载中…</div></div>
         <div id="combo-bar" class="combo-bar hidden">
           <div id="combo-summary" class="combo-summary"></div>
           <div class="combo-actions">
